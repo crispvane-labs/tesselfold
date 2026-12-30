@@ -59,6 +59,10 @@ public struct MainWorkspaceView: View {
 
                 Spacer(minLength: 16)
 
+                TesselfoldButton("Global Graph", systemImage: "point.3.connected.trianglepath.dotted") {
+                    coordinator.showGlobalGraphWindow()
+                }
+
                 if !coordinator.openDocumentSessions.isEmpty {
                     TesselfoldButton("Arrange All (\(coordinator.openDocumentSessions.count))", systemImage: "square.grid.2x2") {
                         coordinator.arrangeAllDocumentWindows()

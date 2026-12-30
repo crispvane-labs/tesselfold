@@ -14,6 +14,8 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var aboutWindow: NSWindow?
+    private var globalGraphWindow: NSWindow?
+    private var localGraphWindow: NSWindow?
     private var helpWindows: [HelpTopic: NSWindow] = [:]
     private var documentWindows: [UUID: NSWindow] = [:]
     private var windowToSessionID: [ObjectIdentifier: UUID] = [:]
@@ -140,6 +142,63 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
             rootView: AboutTesselfoldView()
         )
         aboutWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - Feature 4: Global & Local Knowledge Graph Windows
+
+    public func showGlobalGraphWindow() {
+        if let existing = globalGraphWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let frame = frameStore.restoredFrame(
+            for: "graph.global",
+            defaultSize: NSSize(width: 1120, height: 720),
+            fallbackScreen: NSApp.keyWindow?.screen ?? mainWindow?.screen
+        )
+        let window = makeWindow(
+            title: "Global Knowledge Graph — Tesselfold",
+            frame: frame,
+            minSize: NSSize(width: 760, height: 520),
+            persistenceKey: "graph.global",
+            rootView: GraphCanvasView(initialMode: .global, initialFocusDocumentID: nil)
+        )
+        globalGraphWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    public func showLocalGraphWindow(focusDocumentID: String? = nil) {
+        let resolvedFocus = focusDocumentID
+            ?? activeDocumentSession()?.documentItem.id
+            ?? WorkspaceManager.shared.documents.first?.id
+
+        if let existing = localGraphWindow {
+            existing.contentViewController = NSHostingController(
+                rootView: GraphCanvasView(initialMode: .local, initialFocusDocumentID: resolvedFocus)
+            )
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let frame = frameStore.restoredFrame(
+            for: "graph.local",
+            defaultSize: NSSize(width: 1020, height: 680),
+            fallbackScreen: NSApp.keyWindow?.screen ?? mainWindow?.screen
+        )
+        let window = makeWindow(
+            title: "Local Knowledge Graph — Tesselfold",
+            frame: frame,
+            minSize: NSSize(width: 720, height: 500),
+            persistenceKey: "graph.local",
+            rootView: GraphCanvasView(initialMode: .local, initialFocusDocumentID: resolvedFocus)
+        )
+        localGraphWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

@@ -125,6 +125,10 @@ public struct DocumentWindowView: View {
                     }
                 }
 
+                TesselfoldButton("Local Graph", systemImage: "point.3.connected.trianglepath.dotted") {
+                    coordinator.showLocalGraphWindow(focusDocumentID: session.documentItem.id)
+                }
+
                 TesselfoldButton("Arrange All", systemImage: "square.grid.2x2") {
                     coordinator.arrangeAllDocumentWindows()
                 }

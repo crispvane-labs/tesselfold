@@ -18,6 +18,8 @@ public final class MenuBarBuilder: NSObject {
     private var arrangeAllItem: NSMenuItem?
     private var switchWindowsSubmenu: NSMenu?
     private var cycleSwitchItem: NSMenuItem?
+    private var openGlobalGraphItem: NSMenuItem?
+    private var openLocalGraphItem: NSMenuItem?
 
     private override init() {
         super.init()
@@ -59,6 +61,8 @@ public final class MenuBarBuilder: NSObject {
         applyShortcut(settings.binding(for: .toggleSplitView), to: toggleSplitItem)
         applyShortcut(settings.binding(for: .arrangeAllWindows), to: arrangeAllItem)
         applyShortcut(settings.binding(for: .switchWindows), to: cycleSwitchItem)
+        applyShortcut(settings.binding(for: .openGlobalGraph), to: openGlobalGraphItem)
+        applyShortcut(settings.binding(for: .openLocalGraph), to: openLocalGraphItem)
 
         // Sync Split / Remove Split label & Switch Windows dynamic list
         let coordinator = WindowCoordinator.shared
@@ -348,6 +352,26 @@ public final class MenuBarBuilder: NSObject {
 
         menu.addItem(.separator())
 
+        let globalGraph = NSMenuItem(
+            title: "Open Global Graph View",
+            action: #selector(openGlobalGraph),
+            keyEquivalent: ""
+        )
+        globalGraph.target = self
+        openGlobalGraphItem = globalGraph
+        menu.addItem(globalGraph)
+
+        let localGraph = NSMenuItem(
+            title: "Open Local Graph View",
+            action: #selector(openLocalGraph),
+            keyEquivalent: ""
+        )
+        localGraph.target = self
+        openLocalGraphItem = localGraph
+        menu.addItem(localGraph)
+
+        menu.addItem(.separator())
+
         let fullScreen = NSMenuItem(
             title: "Enter Full Screen",
             action: #selector(NSWindow.toggleFullScreen(_:)),
@@ -476,6 +500,14 @@ public final class MenuBarBuilder: NSObject {
         guard let uuidString = sender.representedObject as? String,
               let id = UUID(uuidString: uuidString) else { return }
         WindowCoordinator.shared.focusDocumentSession(id: id)
+    }
+
+    @objc private func openGlobalGraph() {
+        WindowCoordinator.shared.showGlobalGraphWindow()
+    }
+
+    @objc private func openLocalGraph() {
+        WindowCoordinator.shared.showLocalGraphWindow()
     }
 
     @objc private func openSettings() {
