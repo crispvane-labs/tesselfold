@@ -203,6 +203,38 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    public func showLCCGraphWindow(mode: GraphViewMode = .intraNoteLCC, focusDocumentID: String? = nil) {
+        let resolvedFocus = focusDocumentID
+            ?? activeDocumentSession()?.documentItem.id
+            ?? WorkspaceManager.shared.documents.first?.id
+
+        if let existing = globalGraphWindow {
+            existing.title = "\(mode.rawValue) — Tesselfold"
+            existing.contentViewController = NSHostingController(
+                rootView: GraphCanvasView(initialMode: mode, initialFocusDocumentID: resolvedFocus)
+            )
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let frame = frameStore.restoredFrame(
+            for: "graph.global",
+            defaultSize: NSSize(width: 1120, height: 720),
+            fallbackScreen: NSApp.keyWindow?.screen ?? mainWindow?.screen
+        )
+        let window = makeWindow(
+            title: "\(mode.rawValue) — Tesselfold",
+            frame: frame,
+            minSize: NSSize(width: 760, height: 520),
+            persistenceKey: "graph.global",
+            rootView: GraphCanvasView(initialMode: mode, initialFocusDocumentID: resolvedFocus)
+        )
+        globalGraphWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     // MARK: - Feature 3: Multi-View Document Windows & Window Management
 
     public func openDocument(_ item: DocumentItem) {

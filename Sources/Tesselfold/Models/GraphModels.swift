@@ -4,8 +4,14 @@ import Foundation
 public enum GraphViewMode: String, CaseIterable, Identifiable, Sendable {
     case global = "Global Graph"
     case local = "Local Graph"
+    case intraNoteLCC = "Intra-Note LCC (A–Z)"
+    case interNotesLCC = "Inter-Notes LCC (A–Z)"
 
     public var id: String { rawValue }
+
+    public var isLCCKeywordMode: Bool {
+        self == .intraNoteLCC || self == .interNotesLCC
+    }
 }
 
 public enum GraphNodeKind: String, Codable, Sendable {

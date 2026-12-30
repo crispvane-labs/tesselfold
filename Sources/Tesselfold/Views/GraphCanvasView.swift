@@ -23,6 +23,13 @@ public struct GraphCanvasView: View {
     @State private var manualTargetDocID: String = ""
     @State private var manualLinks: [ManualLinkRecord] = []
 
+    // Feature 6: AI Library of Congress Classification (A–Z) Keyword Graphing State
+    @State private var isAnalyzingLCC: Bool = false
+    @State private var lccStatusMessage: String?
+    @State private var activeLCCSnapshot: LCCGraphSnapshot?
+    @State private var selectedInterNoteDocIDs: Set<String> = []
+    @State private var selectedLCCFilterClasses: Set<LCCMainClass> = []
+
     private let timer = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
 
     public let initialMode: GraphViewMode
@@ -57,19 +64,28 @@ public struct GraphCanvasView: View {
         .onAppear {
             engine.mode = initialMode
             engine.focusedDocumentID = initialFocusDocumentID ?? workspace.documents.first?.id
+            if selectedInterNoteDocIDs.isEmpty {
+                selectedInterNoteDocIDs = Set(workspace.documents.map(\.id))
+            }
             reloadGraphData()
         }
         .onChange(of: workspace.documents.count) { _, _ in
+            if selectedInterNoteDocIDs.isEmpty {
+                selectedInterNoteDocIDs = Set(workspace.documents.map(\.id))
+            }
             reloadGraphData()
         }
         .onChange(of: engine.mode) { _, _ in
             reloadGraphData()
         }
         .onChange(of: engine.focusedDocumentID) { _, _ in
-            if engine.mode == .local { reloadGraphData() }
+            if engine.mode == .local || engine.mode == .intraNoteLCC { reloadGraphData() }
         }
         .onChange(of: engine.filters) { _, _ in
             reloadGraphData()
+        }
+        .onChange(of: selectedLCCFilterClasses) { _, _ in
+            if engine.mode.isLCCKeywordMode { reloadGraphData() }
         }
         .onReceive(timer) { _ in
             let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
@@ -104,6 +120,15 @@ public struct GraphCanvasView: View {
                     panOffset = .zero
                     engine.reheat()
                 }
+
+                TesselfoldButton(
+                    isAnalyzingLCC ? "Analyzing LCC (A–Z)…" : "Analyze & Graph Keywords (LCC A–Z)",
+                    systemImage: "sparkles",
+                    isSelected: isAnalyzingLCC || engine.mode.isLCCKeywordMode
+                ) {
+                    runLCCKeywordAnalysis(forceRefresh: false)
+                }
+                .disabled(isAnalyzingLCC)
 
                 TesselfoldButton("API Keys", systemImage: "key.fill") {
                     coordinator.showSettingsWindow(focusSection: .apiKeys)
@@ -218,7 +243,19 @@ public struct GraphCanvasView: View {
                             )
 
                             let nodePath = Path(ellipseIn: rect)
-                            if node.kind == .unresolvedGhost {
+                            if node.kind == .keyword {
+                                let lcc = LCCMainClass.from(code: node.lccClassCode)
+                                context.fill(nodePath, with: .color(lcc.categoryColor.opacity(opacity)))
+                                context.stroke(
+                                    nodePath,
+                                    with: .color(palette.border.opacity(opacity)),
+                                    lineWidth: 2.2
+                                )
+                                if node.id == selectedNodeID {
+                                    let ring = rect.insetBy(dx: -4, dy: -4)
+                                    context.stroke(Path(ellipseIn: ring), with: .color(palette.border), lineWidth: 2.5)
+                                }
+                            } else if node.kind == .unresolvedGhost {
                                 context.fill(nodePath, with: .color(palette.windowBackground))
                                 context.stroke(
                                     nodePath,
@@ -251,13 +288,25 @@ public struct GraphCanvasView: View {
                                     viewportSize: size,
                                     zoomScale: zoomScale
                                 )
+                                let baseLabel: String
+                                if node.kind == .keyword, let code = node.lccClassCode {
+                                    baseLabel = "[\(code)] \(node.label)"
+                                } else {
+                                    baseLabel = node.label
+                                }
                                 let labelText = node.instanceCount >= 2
-                                    ? "\(node.label) (\(node.instanceCount))"
-                                    : node.label
+                                    ? "\(baseLabel) (\(node.instanceCount))"
+                                    : baseLabel
+                                let labelColor: Color = {
+                                    if node.kind == .keyword {
+                                        return LCCMainClass.from(code: node.lccClassCode).categoryColor.opacity(opacity)
+                                    }
+                                    return palette.primaryText.opacity(opacity)
+                                }()
                                 let resolved = context.resolve(
                                     Text(labelText)
-                                        .font(.system(size: fontSize, weight: node.instanceCount >= 2 ? .bold : .medium))
-                                        .foregroundStyle(palette.primaryText.opacity(opacity))
+                                        .font(.system(size: fontSize, weight: node.instanceCount >= 2 ? .bold : .semibold))
+                                        .foregroundStyle(labelColor)
                                 )
                                 context.draw(
                                     resolved,
@@ -341,6 +390,11 @@ public struct GraphCanvasView: View {
     private func controlsSidebar(palette: MonochromePalette) -> some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 18) {
+                // Feature 6: AI LCC (A–Z) Keyword Graphing Controls & Colour Legend
+                if engine.mode.isLCCKeywordMode || activeLCCSnapshot != nil {
+                    lccControlsAndLegendPanel(palette: palette)
+                }
+
                 // Local Graph Focus & Depth Controls
                 if engine.mode == .local {
                     VStack(alignment: .leading, spacing: 10) {
@@ -487,12 +541,196 @@ public struct GraphCanvasView: View {
         .background(palette.windowBackground)
     }
 
+    private func lccControlsAndLegendPanel(palette: MonochromePalette) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("AI LCC (A–Z) Keyword Graph")
+                .font(TesselfoldTypography.headline)
+                .foregroundStyle(palette.primaryText)
+
+            Text("Identifies non-function words, categorises them by Library of Congress Main Classes (A–Z), colour-codes nodes, scales font size for 2+ instances, and shortens line length for stronger relationships.")
+                .font(TesselfoldTypography.body)
+                .foregroundStyle(palette.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if engine.mode == .intraNoteLCC {
+                Picker("Single Document (Intra-Note)", selection: Binding(
+                    get: { engine.focusedDocumentID ?? "" },
+                    set: { engine.focusedDocumentID = $0.isEmpty ? nil : $0 }
+                )) {
+                    ForEach(workspace.documents) { doc in
+                        Text(doc.fileName).tag(doc.id)
+                    }
+                }
+                .font(TesselfoldTypography.body)
+            } else if engine.mode == .interNotesLCC {
+                Text("Select 2+ Documents (Inter-Notes):")
+                    .font(TesselfoldTypography.bodyBold)
+                    .foregroundStyle(palette.primaryText)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(workspace.documents) { doc in
+                        let isIncluded = selectedInterNoteDocIDs.contains(doc.id)
+                        TesselfoldButton(doc.fileName, isSelected: isIncluded, fullWidth: true) {
+                            if isIncluded {
+                                selectedInterNoteDocIDs.remove(doc.id)
+                            } else {
+                                selectedInterNoteDocIDs.insert(doc.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TesselfoldButton(
+                    isAnalyzingLCC ? "Analyzing…" : "Run AI Analysis",
+                    systemImage: "sparkles",
+                    isSelected: isAnalyzingLCC
+                ) {
+                    runLCCKeywordAnalysis(forceRefresh: false)
+                }
+                .disabled(isAnalyzingLCC)
+
+                TesselfoldButton("Re-Analyze") {
+                    runLCCKeywordAnalysis(forceRefresh: true)
+                }
+                .disabled(isAnalyzingLCC)
+            }
+
+            if let msg = lccStatusMessage {
+                Text(msg)
+                    .font(TesselfoldTypography.body)
+                    .foregroundStyle(palette.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let snapshot = activeLCCSnapshot {
+                let countsByClass = Dictionary(grouping: snapshot.keywords) { LCCMainClass.from(code: $0.lccClass) }
+                    .mapValues(\.count)
+                let presentClasses = LCCMainClass.allCases.filter { (countsByClass[$0] ?? 0) > 0 }
+
+                if !presentClasses.isEmpty {
+                    HStack {
+                        Text("LCC (A–Z) Colour Legend")
+                            .font(TesselfoldTypography.bodyBold)
+                            .foregroundStyle(palette.primaryText)
+                        Spacer()
+                        if !selectedLCCFilterClasses.isEmpty {
+                            TesselfoldButton("Show All") {
+                                selectedLCCFilterClasses = []
+                            }
+                        }
+                    }
+
+                    ForEach(presentClasses) { lcc in
+                        let isFiltered = selectedLCCFilterClasses.contains(lcc)
+                        Button {
+                            if isFiltered {
+                                selectedLCCFilterClasses.remove(lcc)
+                            } else {
+                                selectedLCCFilterClasses.insert(lcc)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(lcc.categoryColor)
+                                    .frame(width: 16, height: 16)
+                                    .overlay(Circle().stroke(palette.border, lineWidth: 1.5))
+
+                                Text("\(isFiltered ? "✓ " : "")\(lcc.fullLabel)")
+                                    .font(TesselfoldTypography.body)
+                                    .foregroundStyle(palette.primaryText)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+
+                                Spacer()
+
+                                Text("\(countsByClass[lcc] ?? 0)")
+                                    .font(TesselfoldTypography.bodyBold)
+                                    .foregroundStyle(palette.primaryText)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(palette.border, lineWidth: isFiltered ? 2 : 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1.5))
+    }
+
+    private func runLCCKeywordAnalysis(forceRefresh: Bool) {
+        if !engine.mode.isLCCKeywordMode {
+            engine.mode = (workspace.documents.count >= 2 && initialMode == .global) ? .interNotesLCC : .intraNoteLCC
+        }
+
+        let targetDocs: [DocumentItem]
+        let isInter: Bool
+        if engine.mode == .interNotesLCC {
+            isInter = true
+            let chosen = workspace.documents.filter { selectedInterNoteDocIDs.contains($0.id) }
+            targetDocs = chosen.count >= 2 ? chosen : workspace.documents
+            guard targetDocs.count >= 2 else {
+                lccStatusMessage = "Select or import at least 2 documents for Inter-Notes graphing, or switch to Intra-Note LCC (A–Z)."
+                return
+            }
+        } else {
+            isInter = false
+            let focusID = engine.focusedDocumentID ?? workspace.documents.first?.id
+            if let doc = workspace.documents.first(where: { $0.id == focusID }) {
+                targetDocs = [doc]
+            } else {
+                targetDocs = []
+            }
+            guard !targetDocs.isEmpty else {
+                lccStatusMessage = "Import or create a document first to run Intra-Note LCC analysis."
+                return
+            }
+        }
+
+        isAnalyzingLCC = true
+        lccStatusMessage = "Analyzing \(targetDocs.count) document(s) via top-down API key waterfall…"
+
+        Task { @MainActor in
+            defer { isAnalyzingLCC = false }
+            do {
+                let snapshot = try await LCCGraphAnalyzer.shared.analyze(
+                    documents: targetDocs,
+                    isInterNotes: isInter,
+                    saveFolderURL: workspace.activeFolderURL,
+                    forceRefresh: forceRefresh
+                )
+                activeLCCSnapshot = snapshot
+                lccStatusMessage = "\(snapshot.scopeLabel): \(snapshot.keywords.count) keywords, \(snapshot.edges.count) weighted links (via \(snapshot.usedKeyLabel))."
+                reloadGraphData()
+            } catch {
+                lccStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private func reloadGraphData() {
+        let center = CGPoint(x: max(300, canvasSize.width / 2), y: max(240, canvasSize.height / 2))
+        if engine.mode.isLCCKeywordMode {
+            if let snapshot = activeLCCSnapshot {
+                engine.loadLCCSnapshot(snapshot, allowedClasses: selectedLCCFilterClasses, canvasCenter: center)
+            } else {
+                engine.nodes = []
+                engine.edges = []
+            }
+            return
+        }
+
         let manifest = GraphSidecarStore.shared.loadManifest(in: workspace.activeFolderURL)
         manualLinks = manifest.manualLinks
-        let center = CGPoint(x: max(300, canvasSize.width / 2), y: max(240, canvasSize.height / 2))
         engine.rebuildGraph(
             documents: workspace.documents,
             manualLinks: manualLinks,

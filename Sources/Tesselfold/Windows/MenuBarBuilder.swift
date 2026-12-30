@@ -20,6 +20,7 @@ public final class MenuBarBuilder: NSObject {
     private var cycleSwitchItem: NSMenuItem?
     private var openGlobalGraphItem: NSMenuItem?
     private var openLocalGraphItem: NSMenuItem?
+    private var analyzeLCCGraphItem: NSMenuItem?
 
     private override init() {
         super.init()
@@ -63,6 +64,7 @@ public final class MenuBarBuilder: NSObject {
         applyShortcut(settings.binding(for: .switchWindows), to: cycleSwitchItem)
         applyShortcut(settings.binding(for: .openGlobalGraph), to: openGlobalGraphItem)
         applyShortcut(settings.binding(for: .openLocalGraph), to: openLocalGraphItem)
+        applyShortcut(settings.binding(for: .analyzeLCCGraph), to: analyzeLCCGraphItem)
 
         // Sync Split / Remove Split label & Switch Windows dynamic list
         let coordinator = WindowCoordinator.shared
@@ -370,6 +372,15 @@ public final class MenuBarBuilder: NSObject {
         openLocalGraphItem = localGraph
         menu.addItem(localGraph)
 
+        let analyzeLCC = NSMenuItem(
+            title: "Analyze & Graph Keywords (LCC A–Z)",
+            action: #selector(openLCCKeywordGraph),
+            keyEquivalent: ""
+        )
+        analyzeLCC.target = self
+        analyzeLCCGraphItem = analyzeLCC
+        menu.addItem(analyzeLCC)
+
         menu.addItem(.separator())
 
         let fullScreen = NSMenuItem(
@@ -508,6 +519,10 @@ public final class MenuBarBuilder: NSObject {
 
     @objc private func openLocalGraph() {
         WindowCoordinator.shared.showLocalGraphWindow()
+    }
+
+    @objc private func openLCCKeywordGraph() {
+        WindowCoordinator.shared.showLCCGraphWindow(mode: .intraNoteLCC)
     }
 
     @objc private func openSettings() {

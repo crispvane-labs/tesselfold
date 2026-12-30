@@ -129,6 +129,10 @@ public struct DocumentWindowView: View {
                     coordinator.showLocalGraphWindow(focusDocumentID: session.documentItem.id)
                 }
 
+                TesselfoldButton("LCC (A–Z) Graph", systemImage: "sparkles") {
+                    coordinator.showLCCGraphWindow(mode: .intraNoteLCC, focusDocumentID: session.documentItem.id)
+                }
+
                 TesselfoldButton("Arrange All", systemImage: "square.grid.2x2") {
                     coordinator.arrangeAllDocumentWindows()
                 }

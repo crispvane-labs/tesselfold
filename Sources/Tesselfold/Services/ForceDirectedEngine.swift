@@ -205,6 +205,75 @@ public final class ForceDirectedEngine {
         self.simulationAlpha = 1.0
     }
 
+    /// Loads an AI-generated Library of Congress Classification (A–Z) Intra-Note or Inter-Notes keyword graph.
+    /// Edge length is inversely proportional to relationship strength (stronger relationship = shorter line).
+    public func loadLCCSnapshot(
+        _ snapshot: LCCGraphSnapshot,
+        allowedClasses: Set<LCCMainClass>,
+        canvasCenter: CGPoint = CGPoint(x: 420, y: 300)
+    ) {
+        let oldPositions = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.position) })
+        let oldPinned = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.isPinned) })
+
+        let queryLower = filters.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let filteredKeywords = snapshot.keywords.filter { entry in
+            let lcc = LCCMainClass.from(code: entry.lccClass)
+            let classAllowed = allowedClasses.isEmpty || allowedClasses.contains(lcc)
+            let queryAllowed = queryLower.isEmpty
+                || entry.keyword.lowercased().contains(queryLower)
+                || lcc.rawValue.lowercased() == queryLower
+                || lcc.englishName.lowercased().contains(queryLower)
+            return classAllowed && queryAllowed
+        }
+
+        var nodeMap: [String: GraphNode] = [:]
+        for (idx, entry) in filteredKeywords.enumerated() {
+            let nodeID = "kw::\(entry.keyword.lowercased())"
+            let angle = (Double(idx) / Double(max(1, filteredKeywords.count))) * 2.0 * .pi
+            let radius = 150.0 + Double((idx % 3) * 40)
+            let defaultPos = CGPoint(
+                x: canvasCenter.x + cos(angle) * radius,
+                y: canvasCenter.y + sin(angle) * radius
+            )
+            nodeMap[nodeID] = GraphNode(
+                id: nodeID,
+                label: entry.keyword,
+                kind: .keyword,
+                documentID: entry.sourceDocumentIDs.first,
+                instanceCount: entry.instanceCount,
+                lccClassCode: entry.lccClass,
+                position: oldPositions[nodeID] ?? defaultPos,
+                isPinned: oldPinned[nodeID] ?? false
+            )
+        }
+
+        var edgeList: [GraphEdge] = []
+        var degreeMap: [String: Int] = [:]
+        for rel in snapshot.edges {
+            let sID = "kw::\(rel.sourceKeyword.lowercased())"
+            let tID = "kw::\(rel.targetKeyword.lowercased())"
+            guard nodeMap[sID] != nil, nodeMap[tID] != nil else { continue }
+            let edge = GraphEdge(sourceID: sID, targetID: tID, strength: rel.strength, kind: .semanticKeyword)
+            edgeList.append(edge)
+            degreeMap[sID, default: 0] += 1
+            degreeMap[tID, default: 0] += 1
+        }
+
+        for id in nodeMap.keys {
+            nodeMap[id]?.degree = degreeMap[id] ?? 0
+        }
+
+        if !filters.showOrphans {
+            nodeMap = nodeMap.filter { $0.value.degree > 0 }
+            edgeList = edgeList.filter { nodeMap[$0.sourceID] != nil && nodeMap[$0.targetID] != nil }
+        }
+
+        self.nodes = Array(nodeMap.values).sorted { $0.id < $1.id }
+        self.edges = edgeList
+        self.simulationAlpha = 1.0
+    }
+
     public func reheat() {
         simulationAlpha = 1.0
     }
