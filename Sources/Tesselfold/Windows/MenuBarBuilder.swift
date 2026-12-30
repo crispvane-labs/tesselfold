@@ -10,6 +10,8 @@ public final class MenuBarBuilder: NSObject {
     private var autoModeItem: NSMenuItem?
     private var launchAtLoginItem: NSMenuItem?
     private var openSettingsItem: NSMenuItem?
+    private var importDocumentsItem: NSMenuItem?
+    private var changeSaveFolderItem: NSMenuItem?
 
     private override init() {
         super.init()
@@ -43,13 +45,20 @@ public final class MenuBarBuilder: NSObject {
         launchAtLoginItem?.state = settings.launchAtLogin ? .on : .off
         launchAtLoginItem?.title = settings.launchAtLogin ? "✓ Launch App at Login" : "Launch App at Login"
 
-        // Apply user-assigned shortcut for Open Settings (unassigned by default)
-        if let binding = settings.binding(for: .openSettings) {
-            openSettingsItem?.keyEquivalent = binding.key.lowercased()
-            openSettingsItem?.keyEquivalentModifierMask = binding.modifierFlags
+        // Apply user-assigned shortcuts (all unassigned by default)
+        applyShortcut(settings.binding(for: .openSettings), to: openSettingsItem)
+        applyShortcut(settings.binding(for: .importDocuments), to: importDocumentsItem)
+        applyShortcut(settings.binding(for: .changeSaveFolder), to: changeSaveFolderItem)
+    }
+
+    private func applyShortcut(_ binding: KeyBinding?, to item: NSMenuItem?) {
+        guard let item else { return }
+        if let binding {
+            item.keyEquivalent = binding.key.lowercased()
+            item.keyEquivalentModifierMask = binding.modifierFlags
         } else {
-            openSettingsItem?.keyEquivalent = ""
-            openSettingsItem?.keyEquivalentModifierMask = []
+            item.keyEquivalent = ""
+            item.keyEquivalentModifierMask = []
         }
     }
 
@@ -124,6 +133,34 @@ public final class MenuBarBuilder: NSObject {
     private func makeFileMenuItem() -> NSMenuItem {
         let item = NSMenuItem()
         let menu = NSMenu(title: "File")
+
+        let importItem = NSMenuItem(
+            title: "Import Documents…",
+            action: #selector(importDocuments),
+            keyEquivalent: ""
+        )
+        importItem.target = self
+        importDocumentsItem = importItem
+        menu.addItem(importItem)
+
+        let changeFolderItem = NSMenuItem(
+            title: "Change Save Document Folder…",
+            action: #selector(changeSaveFolder),
+            keyEquivalent: ""
+        )
+        changeFolderItem.target = self
+        changeSaveFolderItem = changeFolderItem
+        menu.addItem(changeFolderItem)
+
+        let refreshItem = NSMenuItem(
+            title: "Refresh Workspace",
+            action: #selector(refreshWorkspace),
+            keyEquivalent: ""
+        )
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        menu.addItem(.separator())
 
         let showMain = NSMenuItem(
             title: "Show Main Window",
@@ -298,6 +335,18 @@ public final class MenuBarBuilder: NSObject {
 
     @objc private func openMainWindow() {
         WindowCoordinator.shared.showMainWindow()
+    }
+
+    @objc private func importDocuments() {
+        WorkspaceManager.shared.presentImportDocumentsPanel()
+    }
+
+    @objc private func changeSaveFolder() {
+        WorkspaceManager.shared.changeSaveDocumentFolder()
+    }
+
+    @objc private func refreshWorkspace() {
+        WorkspaceManager.shared.refreshDocuments()
     }
 
     @objc private func openSettings() {
