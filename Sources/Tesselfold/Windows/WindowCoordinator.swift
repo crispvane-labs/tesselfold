@@ -16,6 +16,7 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
     private var aboutWindow: NSWindow?
     private var globalGraphWindow: NSWindow?
     private var localGraphWindow: NSWindow?
+    private var pinIndexWindow: NSWindow?
     private var helpWindows: [HelpTopic: NSWindow] = [:]
     private var documentWindows: [UUID: NSWindow] = [:]
     private var windowToSessionID: [ObjectIdentifier: UUID] = [:]
@@ -233,6 +234,57 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
         globalGraphWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - Feature 8: Separate Pin Index Window [1] & Jump-to-Spot Navigation
+
+    public func showPinIndexWindow() {
+        if let existing = pinIndexWindow {
+            if existing.isMiniaturized { existing.deminiaturize(nil) }
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let frame = frameStore.restoredFrame(
+            for: "pins.index",
+            defaultSize: NSSize(width: 980, height: 560),
+            fallbackScreen: NSApp.keyWindow?.screen ?? mainWindow?.screen
+        )
+        let window = makeWindow(
+            title: "Pin Index — Tesselfold",
+            frame: frame,
+            minSize: NSSize(width: 740, height: 400),
+            persistenceKey: "pins.index",
+            rootView: PinIndexWindowView()
+        )
+        pinIndexWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Jumps directly to a pin's exact spot in its document, opening the document first if it is closed.
+    public func jumpToPin(_ pin: DocumentPin) {
+        if let existingSession = openDocumentSessions.first(where: { $0.documentItem.id == pin.documentID }) {
+            focusDocumentSession(id: existingSession.id)
+            existingSession.pendingJumpRequest = PinJumpRequest(
+                pinCode: pin.code,
+                fallbackOffset: pin.characterOffset
+            )
+            return
+        }
+
+        // Document is currently closed -> open it first, then jump to the exact spot
+        if let doc = WorkspaceManager.shared.documents.first(where: { $0.id == pin.documentID }) {
+            openNewWindowInstance(for: doc)
+            if let newlyOpened = openDocumentSessions.first(where: { $0.documentItem.id == pin.documentID }) {
+                let request = PinJumpRequest(pinCode: pin.code, fallbackOffset: pin.characterOffset)
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    newlyOpened.pendingJumpRequest = request
+                }
+            }
+        }
     }
 
     // MARK: - Feature 3: Multi-View Document Windows & Window Management

@@ -370,6 +370,14 @@ public final class MenuBarBuilder: NSObject {
         analyzeLCCGraphItem = analyzeLCC
         menu.addItem(analyzeLCC)
 
+        let pinIndex = NSMenuItem(
+            title: "Show Pin Index",
+            action: #selector(openPinIndex),
+            keyEquivalent: ""
+        )
+        pinIndex.target = self
+        menu.addItem(pinIndex)
+
         menu.addItem(.separator())
 
         let fullScreen = NSMenuItem(
@@ -508,6 +516,10 @@ public final class MenuBarBuilder: NSObject {
 
     @objc private func openLCCKeywordGraph() {
         WindowCoordinator.shared.showLCCGraphWindow(mode: .intraNoteLCC)
+    }
+
+    @objc private func openPinIndex() {
+        WindowCoordinator.shared.showPinIndexWindow()
     }
 
     @objc private func openSettings() {

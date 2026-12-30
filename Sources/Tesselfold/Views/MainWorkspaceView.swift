@@ -140,6 +140,10 @@ public struct MainWorkspaceView: View {
                 workspace.changeFolder()
             }
 
+            TesselfoldButton("Pin Index", systemImage: "list.bullet.rectangle") {
+                coordinator.showPinIndexWindow()
+            }
+
             TesselfoldButton("Global Graph", systemImage: "point.3.connected.trianglepath.dotted") {
                 coordinator.showGlobalGraphWindow()
             }

@@ -16,6 +16,8 @@ public final class DocumentWindowSession: Identifiable {
     public let viewNumber: Int
     public var isSplit: Bool = false
     public var splitOrientation: SplitOrientation = .horizontal
+    public var insertPinTriggerID: UUID?
+    public var pendingJumpRequest: PinJumpRequest?
 
     public var windowTitle: String {
         viewNumber == 1 ? documentItem.fileName : "\(documentItem.fileName) — View \(viewNumber)"
@@ -101,6 +103,14 @@ public struct DocumentWindowView: View {
                     isSelected: session.buffer.isDirty
                 ) {
                     session.buffer.save()
+                }
+
+                TesselfoldButton("Pin", systemImage: "pin.fill") {
+                    session.insertPinTriggerID = UUID()
+                }
+
+                TesselfoldButton("Pin Index", systemImage: "list.bullet.rectangle") {
+                    coordinator.showPinIndexWindow()
                 }
 
                 TesselfoldButton("New Window", systemImage: "macwindow.badge.plus") {
@@ -203,28 +213,64 @@ public struct DocumentWindowView: View {
                             .padding(.horizontal, 16)
                             .padding(.top, 10)
 
-                        TextEditor(text: Binding(
-                            get: { session.buffer.companionNotesText },
-                            set: { session.buffer.companionNotesText = $0 }
-                        ))
-                        .font(TesselfoldTypography.body)
-                        .foregroundStyle(palette.primaryText)
-                        .scrollContentBackground(.hidden)
-                        .padding(12)
+                        PinTextView(
+                            serializedText: Binding(
+                                get: { session.buffer.companionNotesText },
+                                set: { newVal in
+                                    session.buffer.companionNotesText = newVal
+                                    PinStore.shared.refreshContext(for: session.documentItem.id, rawText: newVal)
+                                }
+                            ),
+                            isEditable: true,
+                            isDarkMode: colorScheme == .dark,
+                            insertPinTriggerID: session.insertPinTriggerID,
+                            pendingJumpRequest: session.pendingJumpRequest,
+                            onPinInserted: { code, rawText, offset in
+                                _ = PinStore.shared.addPin(
+                                    code: code,
+                                    documentID: session.documentItem.id,
+                                    documentFileName: session.documentItem.fileName,
+                                    rawText: rawText,
+                                    tokenUTF16Offset: offset
+                                )
+                                coordinator.showPinIndexWindow()
+                            },
+                            onJumpHandled: {
+                                session.pendingJumpRequest = nil
+                            }
+                        )
                         .background(palette.windowBackground)
                     }
                     .frame(minHeight: 140)
                     .background(palette.windowBackground)
                 }
             } else {
-                TextEditor(text: Binding(
-                    get: { session.buffer.text },
-                    set: { session.buffer.text = $0 }
-                ))
-                .font(TesselfoldTypography.body)
-                .foregroundStyle(palette.primaryText)
-                .scrollContentBackground(.hidden)
-                .padding(16)
+                PinTextView(
+                    serializedText: Binding(
+                        get: { session.buffer.text },
+                        set: { newVal in
+                            session.buffer.text = newVal
+                            PinStore.shared.refreshContext(for: session.documentItem.id, rawText: newVal)
+                        }
+                    ),
+                    isEditable: true,
+                    isDarkMode: colorScheme == .dark,
+                    insertPinTriggerID: session.insertPinTriggerID,
+                    pendingJumpRequest: session.pendingJumpRequest,
+                    onPinInserted: { code, rawText, offset in
+                        _ = PinStore.shared.addPin(
+                            code: code,
+                            documentID: session.documentItem.id,
+                            documentFileName: session.documentItem.fileName,
+                            rawText: rawText,
+                            tokenUTF16Offset: offset
+                        )
+                        coordinator.showPinIndexWindow()
+                    },
+                    onJumpHandled: {
+                        session.pendingJumpRequest = nil
+                    }
+                )
                 .background(palette.windowBackground)
             }
         }
