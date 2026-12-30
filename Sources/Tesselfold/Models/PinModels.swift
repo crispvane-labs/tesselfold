@@ -49,11 +49,11 @@ private struct PinStoreDiskPayload: Codable {
 public final class PinStore {
     public static let shared = PinStore()
 
-    private let defaultsKey = "tesselfold.pins.store.v1"
     private let diskFileName = ".tesselfold-pins.json"
-    private let defaults = UserDefaults.standard
 
     public private(set) var pins: [DocumentPin] = []
+    public private(set) var statusWarning: String?
+    private var activeFolderURL: URL?
     private var nextRunningNumber: Int = 1
 
     public static let timestampFormatter: DateFormatter = {
@@ -63,19 +63,30 @@ public final class PinStore {
         return formatter
     }()
 
-    private init() {
-        load()
-    }
+    /// C1 fix: Never access WorkspaceManager.shared during init (avoids recursive singleton dispatch_once trap).
+    private init() {}
 
-    /// Generates running ascending alphanumeric codes: A1, A2, ..., A99, B1, B2, ...
+    /// Generates unique ascending alphanumeric codes without colliding after Z99:
+    /// A1..A99, B1..B99, ..., Z99, AA1..AA99, AB1...
     public func allocateNextCode() -> String {
         let zeroBased = max(0, nextRunningNumber - 1)
-        let letterIndex = (zeroBased / 99) % 26
+        let groupIndex = zeroBased / 99
         let numberPart = (zeroBased % 99) + 1
-        let letter = String(UnicodeScalar(65 + letterIndex)!)
+        let prefix = Self.alphabeticPrefix(for: groupIndex)
         nextRunningNumber += 1
         persist()
-        return "\(letter)\(numberPart)"
+        return "\(prefix)\(numberPart)"
+    }
+
+    private static func alphabeticPrefix(for index: Int) -> String {
+        var n = index
+        var letters = ""
+        repeat {
+            let remainder = n % 26
+            letters = String(UnicodeScalar(65 + remainder)!) + letters
+            n = (n / 26) - 1
+        } while n >= 0
+        return letters
     }
 
     public func addPin(
@@ -154,7 +165,11 @@ public final class PinStore {
 
         let beforeSlice = nsText.substring(to: safeOffset)
         let afterStart: Int
-        let foundAtOffset = nsText.range(of: token, options: [], range: NSRange(location: safeOffset, length: max(0, nsText.length - safeOffset)))
+        let foundAtOffset = nsText.range(
+            of: token,
+            options: [],
+            range: NSRange(location: safeOffset, length: max(0, nsText.length - safeOffset))
+        )
         if foundAtOffset.location == safeOffset {
             afterStart = min(nsText.length, safeOffset + foundAtOffset.length)
         } else {
@@ -184,38 +199,49 @@ public final class PinStore {
         text.replacingOccurrences(of: #"⟪PIN:[A-Z0-9]+⟫"#, with: " ", options: .regularExpression)
     }
 
-    public func reloadFromWorkspaceFolder() {
-        load()
-    }
+    /// H8 fix: Loads strictly from the active workspace folder (never leaking pins across folders via global defaults),
+    /// and preserves any corrupt pin file as a timestamped backup instead of overwriting it.
+    public func reload(from folderURL: URL?) {
+        activeFolderURL = folderURL
+        statusWarning = nil
 
-    private func load() {
-        if let folder = WorkspaceManager.shared.activeFolderURL {
-            let fileURL = folder.appendingPathComponent(diskFileName)
-            if let data = try? Data(contentsOf: fileURL),
-               let payload = try? JSONDecoder().decode(PinStoreDiskPayload.self, from: data) {
-                self.pins = payload.pins
-                self.nextRunningNumber = max(1, payload.nextRunningNumber)
-                return
-            }
+        guard let folderURL else {
+            pins = []
+            nextRunningNumber = 1
+            return
         }
 
-        if let data = defaults.data(forKey: defaultsKey),
-           let payload = try? JSONDecoder().decode(PinStoreDiskPayload.self, from: data) {
+        let fileURL = folderURL.appendingPathComponent(diskFileName)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            pins = []
+            nextRunningNumber = 1
+            return
+        }
+
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let payload = try JSONDecoder().decode(PinStoreDiskPayload.self, from: data)
             self.pins = payload.pins
             self.nextRunningNumber = max(1, payload.nextRunningNumber)
+        } catch {
+            // Preserve damaged pin file as a backup rather than silently erasing it
+            let stamp = Int(Date().timeIntervalSince1970)
+            let backupURL = folderURL.appendingPathComponent(".tesselfold-pins.corrupt.\(stamp).json")
+            try? FileManager.default.copyItem(at: fileURL, to: backupURL)
+            self.pins = []
+            self.nextRunningNumber = 1
+            self.statusWarning = "Existing pin file could not be read; a backup was saved to \(backupURL.lastPathComponent)."
         }
     }
 
     private func persist() {
+        guard let folderURL = activeFolderURL else { return }
         let payload = PinStoreDiskPayload(nextRunningNumber: nextRunningNumber, pins: pins)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(payload) else { return }
 
-        defaults.set(data, forKey: defaultsKey)
-        if let folder = WorkspaceManager.shared.activeFolderURL {
-            let fileURL = folder.appendingPathComponent(diskFileName)
-            try? data.write(to: fileURL, options: .atomic)
-        }
+        let fileURL = folderURL.appendingPathComponent(diskFileName)
+        try? data.write(to: fileURL, options: .atomic)
     }
 }

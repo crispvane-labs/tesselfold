@@ -50,11 +50,19 @@ public struct PinIndexWindowView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
 
-            // Filter box
-            HStack(spacing: 10) {
-                TesselfoldTextField("Filter pins by code (A1, A2…), words, document, or comment…", text: $filterText)
-                if !filterText.isEmpty {
-                    TesselfoldButton("Clear") { filterText = "" }
+            // Filter box & any corrupt-pin recovery notice
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    TesselfoldTextField("Filter pins by code (A1, A2…), words, document, or comment…", text: $filterText)
+                    if !filterText.isEmpty {
+                        TesselfoldButton("Clear") { filterText = "" }
+                    }
+                }
+                if let warning = pinStore.statusWarning {
+                    Text(warning)
+                        .font(TesselfoldTypography.bodyBold)
+                        .foregroundStyle(palette.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 20)
@@ -158,8 +166,13 @@ public struct PinIndexWindowView: View {
             Text(PinStore.timestampFormatter.string(from: pin.createdAt))
                 .font(TesselfoldTypography.body)
                 .foregroundStyle(palette.secondaryText)
-                .frame(minWidth: 180, alignment: .trailing)
+                .frame(minWidth: 170, alignment: .trailing)
                 .fixedSize(horizontal: false, vertical: true)
+
+            TesselfoldButton("Delete") {
+                pinStore.deletePin(id: pin.id)
+            }
+            .accessibilityLabel("Delete pin \(pin.code)")
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -168,9 +181,5 @@ public struct PinIndexWindowView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(palette.border, lineWidth: 1.5)
         )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            coordinator.jumpToPin(pin)
-        }
     }
 }

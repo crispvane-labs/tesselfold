@@ -34,6 +34,10 @@ final class TesselfoldAppDelegate: NSObject, NSApplicationDelegate {
         WorkspaceManager.shared.refreshDocuments()
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        WindowCoordinator.shared.confirmQuitWithUnsavedChanges() ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         WindowCoordinator.shared.saveAllWindowFrames()
     }

@@ -6,7 +6,7 @@ import Foundation
 /// - Exact phrase: "..."
 /// - Truncation & Wildcards: * (zero or more chars), ? or # (single char)
 /// - Proximity: NEAR/n, W/n
-/// - Field / Scope qualifiers: type:, title:, tag:
+/// - Field / Scope qualifiers: type:, title:, tag: (including quoted values like title:"two words")
 public enum BooleanSearchEngine {
     public struct SearchResult: Identifiable, Sendable {
         public let document: DocumentItem
@@ -85,11 +85,20 @@ public enum BooleanSearchEngine {
                 continue
             }
 
-            // Read raw word token
+            // Read raw word token, supporting quoted field values like title:"two words" (M12 fix)
             var raw = ""
             while i < chars.count, !chars[i].isWhitespace, chars[i] != "(", chars[i] != ")" {
-                raw.append(chars[i])
-                i += 1
+                if chars[i] == "\"" {
+                    i += 1
+                    while i < chars.count, chars[i] != "\"" {
+                        raw.append(chars[i])
+                        i += 1
+                    }
+                    if i < chars.count, chars[i] == "\"" { i += 1 }
+                } else {
+                    raw.append(chars[i])
+                    i += 1
+                }
             }
 
             let upper = raw.uppercased()
@@ -117,7 +126,9 @@ public enum BooleanSearchEngine {
     private static func classifyWordOrField(_ raw: String) -> Token {
         if let colonIndex = raw.firstIndex(of: ":") {
             let fieldName = String(raw[..<colonIndex]).lowercased()
-            let value = String(raw[raw.index(after: colonIndex)...]).trimmingCharacters(in: CharacterSet(charactersIn: "\"")).lowercased()
+            let value = String(raw[raw.index(after: colonIndex)...])
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                .lowercased()
             if ["type", "title", "tag"].contains(fieldName), !value.isEmpty {
                 return .field(name: fieldName, value: value)
             }
@@ -125,7 +136,7 @@ public enum BooleanSearchEngine {
         return .word(raw.lowercased())
     }
 
-    // MARK: - AST & Recursive Descent Parser
+    // MARK: - AST & Recursive Descent Parser (M12 fix: Proximity binds tighter than AND)
 
     private indirect enum Expr {
         case or(Expr, Expr)
@@ -162,14 +173,7 @@ public enum BooleanSearchEngine {
                     advance()
                     guard let right = parseUnary() else { break }
                     left = .and(left, right)
-                } else if case .proximity(let dist, let ordered) = next,
-                          case .term(let leftTerm) = left {
-                    advance()
-                    if let rightExpr = parsePrimary(), case .term(let rightTerm) = rightExpr {
-                        left = .proximity(leftTerm, rightTerm, distance: dist, ordered: ordered)
-                    }
                 } else if next != .orOp, next != .rightParen {
-                    // Implicit AND between adjacent terms
                     guard let right = parseUnary() else { break }
                     left = .and(left, right)
                 } else {
@@ -185,7 +189,22 @@ public enum BooleanSearchEngine {
                 guard let operand = parseUnary() else { return nil }
                 return .not(operand)
             }
-            return parsePrimary()
+            return parseProximity()
+        }
+
+        /// M12 fix: Binding proximity tighter than implicit AND so `a b NEAR/1 c` parses as `a AND (b NEAR/1 c)`.
+        private mutating func parseProximity() -> Expr? {
+            guard var left = parsePrimary() else { return nil }
+            while case .proximity(let dist, let ordered) = peek(),
+                  case .term(let leftTerm) = left {
+                advance()
+                if let rightExpr = parsePrimary(), case .term(let rightTerm) = rightExpr {
+                    left = .proximity(leftTerm, rightTerm, distance: dist, ordered: ordered)
+                } else {
+                    break
+                }
+            }
+            return left
         }
 
         private mutating func parsePrimary() -> Expr? {
@@ -271,11 +290,12 @@ public enum BooleanSearchEngine {
             let rightPositions = ctx.words.enumerated().compactMap { wildcardMatch(pattern: right, inSingleWord: $0.element) ? $0.offset : nil }
             for lPos in leftPositions {
                 for rPos in rightPositions {
+                    if lPos == rPos { continue } // M12 fix: W/0 / NEAR/0 must not match the same word token
+                    let intervening = abs(rPos - lPos) - 1
                     if ordered {
-                        let diff = rPos - lPos
-                        if diff >= 0, diff <= distance { return true }
+                        if rPos > lPos, intervening <= distance { return true }
                     } else {
-                        if abs(rPos - lPos) <= distance { return true }
+                        if intervening <= distance { return true }
                     }
                 }
             }
@@ -326,27 +346,28 @@ public enum BooleanSearchEngine {
 
     private static func defaultSnippet(for doc: DocumentItem) -> String {
         let singleLine = doc.extractedText
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split { $0.isWhitespace || $0.isNewline }
+            .joined(separator: " ")
         if singleLine.isEmpty {
             return "No extractable preview text available yet."
         }
         return String(singleLine.prefix(180)) + (singleLine.count > 180 ? "…" : "")
     }
 
+    /// H9(a) fix: Uses caseInsensitive range directly on `singleLine` (never indexing `singleLine` with indices from `singleLine.lowercased()`, avoiding crashes on Unicode characters like Turkish `İ`).
     private static func buildSnippet(for doc: DocumentItem, matching terms: [String]) -> String {
         let singleLine = doc.extractedText
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split { $0.isWhitespace || $0.isNewline }
+            .joined(separator: " ")
         guard !singleLine.isEmpty else { return defaultSnippet(for: doc) }
 
-        let lower = singleLine.lowercased()
         for term in terms where !term.isEmpty {
-            if let range = lower.range(of: term) {
+            if let range = singleLine.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
                 let matchStart = singleLine.distance(from: singleLine.startIndex, to: range.lowerBound)
                 let snippetStartOffset = max(0, matchStart - 50)
                 let startIdx = singleLine.index(singleLine.startIndex, offsetBy: snippetStartOffset)
-                let endIdx = singleLine.index(startIdx, offsetBy: min(190, singleLine.distance(from: startIdx, to: singleLine.endIndex)))
+                let remaining = singleLine.distance(from: startIdx, to: singleLine.endIndex)
+                let endIdx = singleLine.index(startIdx, offsetBy: min(190, remaining))
                 let prefix = snippetStartOffset > 0 ? "…" : ""
                 let suffix = endIdx < singleLine.endIndex ? "…" : ""
                 return "\(prefix)\(singleLine[startIdx..<endIdx])\(suffix)"

@@ -10,7 +10,7 @@ public struct MainWorkspaceView: View {
     @State private var isSidebarVisible: Bool = true
     @State private var sidebarFilterQuery: String = ""
     @State private var checkedDocumentIDs: Set<String> = []
-    @State private var lastAnchorIndex: Int?
+    @State private var lastAnchorDocumentID: String?
 
     @State private var mainSearchQuery: String = ""
     @State private var currentPage: Int = 1
@@ -341,8 +341,12 @@ public struct MainWorkspaceView: View {
                         }
 
                         TesselfoldButton("LCC (A–Z) Graph", systemImage: "sparkles") {
-                            let mode: GraphViewMode = (activeDocumentsForMainPane.count >= 2) ? .interNotesLCC : .intraNoteLCC
-                            coordinator.showLCCGraphWindow(mode: mode, focusDocumentID: activeDocumentsForMainPane.first?.id)
+                            let mode: GraphViewMode = (checkedDocumentIDs.count >= 2) ? .interNotesLCC : .intraNoteLCC
+                            coordinator.showLCCGraphWindow(
+                                mode: mode,
+                                focusDocumentID: activeDocumentsForMainPane.first?.id,
+                                selectedDocumentIDs: checkedDocumentIDs
+                            )
                         }
                     }
 
@@ -523,25 +527,26 @@ public struct MainWorkspaceView: View {
         } else {
             checkedDocumentIDs.insert(docID)
         }
-        lastAnchorIndex = index
+        lastAnchorDocumentID = docID
     }
 
-    /// Supports macOS standard SHIFT-click (adjacent range selection) and CMD-click (non-adjacent toggle selection).
+    /// Supports macOS standard SHIFT-click (adjacent range selection anchored by stable docID) and CMD-click (non-adjacent toggle).
     private func handleSidebarRowClick(docID: String, index: Int) {
         let modifiers = NSEvent.modifierFlags.intersection([.shift, .command])
 
-        if modifiers.contains(.shift), let anchor = lastAnchorIndex, !sidebarDocuments.isEmpty {
-            let low = max(0, min(anchor, index))
-            let high = min(sidebarDocuments.count - 1, max(anchor, index))
+        if modifiers.contains(.shift),
+           let anchorID = lastAnchorDocumentID,
+           let anchorIdx = sidebarDocuments.firstIndex(where: { $0.id == anchorID }) {
+            let low = max(0, min(anchorIdx, index))
+            let high = min(sidebarDocuments.count - 1, max(anchorIdx, index))
             for i in low...high {
                 checkedDocumentIDs.insert(sidebarDocuments[i].id)
             }
         } else if modifiers.contains(.command) {
             toggleSingleCheckbox(docID: docID, index: index)
         } else {
-            // Plain click selects/checks this row cleanly and sets anchor for subsequent SHIFT-click
             checkedDocumentIDs = [docID]
-            lastAnchorIndex = index
+            lastAnchorDocumentID = docID
         }
     }
 

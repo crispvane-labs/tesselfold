@@ -66,7 +66,7 @@ public enum HelpTopic: String, CaseIterable, Identifiable, Sendable {
             return [
                 (
                     "Local-First Document Workspace",
-                    "Tesselfold organizes imported Microsoft Word (.docx), Apple Pages (.pages), exported Google Docs, Markdown (.md), plain text (.txt), and PDF files inside ~/Documents/Tesselfold (customizable via Change Save Document Folder)."
+                    "Tesselfold reads all file types live from ~/Documents/Tesselfold_graph_view_in_document_data (auto-created if missing, customizable via Change Folder) using native macOS FSEvents + kqueue watching, with a collapsible multi-select left sidebar supporting Select All, Shift-click range selection, and Command-click non-adjacent selection."
                 ),
                 (
                     "Multi-View Window Management",
@@ -114,7 +114,7 @@ public enum HelpTopic: String, CaseIterable, Identifiable, Sendable {
             return [
                 (
                     "Third-Party AI Opt-In Consent",
-                    "Tesselfold never sends your document text to any external AI service automatically. Outbound AI keyword analysis only runs after you configure your own API key(s) and explicitly grant opt-in consent."
+                    "Tesselfold never sends your document text to any external AI service automatically. Outbound AI keyword analysis only runs after you configure your own API key(s) in Settings → API Keys and explicitly grant opt-in consent. If Priority #1 fails, the same selected document text is forwarded top-down to Priority #2, #3, etc. over HTTPS with redirects disabled."
                 ),
                 (
                     "Native Apple Frameworks",

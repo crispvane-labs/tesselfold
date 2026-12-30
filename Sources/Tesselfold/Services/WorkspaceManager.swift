@@ -25,6 +25,14 @@ public final class WorkspaceManager {
     private let defaults = UserDefaults.standard
     private let folderWatcher = LiveFolderWatcher()
 
+    /// M3 fix: Cache parsed DocumentItems keyed by (path, fileSize, modifiedDate) so folder events only re-parse changed files.
+    private struct FileCacheKey: Hashable {
+        let path: String
+        let size: Int64
+        let modifiedTime: TimeInterval
+    }
+    private var parseCache: [FileCacheKey: DocumentItem] = [:]
+
     /// Resolves the REAL user home directory (never the App Sandbox ~/Library/Containers/.../Data redirect).
     public var realUserHomeDirectoryURL: URL {
         if let pw = getpwuid(getuid()), let homeDir = pw.pointee.pw_dir {
@@ -56,7 +64,6 @@ public final class WorkspaceManager {
         restoreOrAutoInitializeFolder()
     }
 
-    /// Restores a previously bookmarked real folder, or auto-creates ~/Documents/Tesselfold_graph_view_in_document_data if accessible.
     public func restoreOrAutoInitializeFolder() {
         if let bookmarkData = defaults.data(forKey: Keys.folderBookmark) {
             var isStale = false
@@ -67,23 +74,26 @@ public final class WorkspaceManager {
                     relativeTo: nil,
                     bookmarkDataIsStale: &isStale
                 )
-                // Ignore any legacy sandbox-container path so we always target the user's real folder
                 if !resolvedURL.path.contains("/Library/Containers/") {
-                    let didStart = resolvedURL.startAccessingSecurityScopedResource()
+                    // M10 fix: Keep security scope active while renewing stale bookmark and validating folder
+                    guard resolvedURL.startAccessingSecurityScopedResource() else {
+                        errorMessage = "Folder permission could not be activated. Click Change Folder to re-select \(Self.defaultFolderName)."
+                        return
+                    }
+
                     var targetURL = resolvedURL
-                    if resolvedURL.standardizedFileURL.lastPathComponent == "Documents" {
+                    if resolvedURL.standardizedFileURL == realUserDocumentsDirectoryURL.standardizedFileURL {
                         let nested = resolvedURL.appendingPathComponent(Self.defaultFolderName, isDirectory: true)
                         try? FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
                         targetURL = nested
                     } else if !FileManager.default.fileExists(atPath: resolvedURL.path) {
                         try? FileManager.default.createDirectory(at: resolvedURL, withIntermediateDirectories: true)
                     }
-                    if didStart { resolvedURL.stopAccessingSecurityScopedResource() }
 
                     if isStale {
                         try? saveSecurityBookmark(for: resolvedURL)
                     }
-                    activateFolder(targetURL, securityScopeRoot: resolvedURL)
+                    activateAlreadyScopedFolder(targetURL, securityScopeRoot: resolvedURL)
                     return
                 }
             } catch {
@@ -96,17 +106,14 @@ public final class WorkspaceManager {
         do {
             try FileManager.default.createDirectory(at: realTarget, withIntermediateDirectories: true)
             _ = try FileManager.default.contentsOfDirectory(at: realTarget, includingPropertiesForKeys: nil)
-            activateFolder(realTarget)
+            activateUnscopedFolder(realTarget)
         } catch {
-            // App Sandbox requires a one-time user folder selection grant via Change Folder
             activeFolderURL = nil
+            PinStore.shared.reload(from: nil)
             statusMessage = "Click Change Folder and select \(Self.defaultFolderName) (or Documents) to grant read access."
         }
     }
 
-    /// "Change Folder" button action: pre-navigates directly to the real ~/Documents/Tesselfold_graph_view_in_document_data
-    /// (or real ~/Documents), auto-creates Tesselfold_graph_view_in_document_data if Documents is selected,
-    /// saves the security-scoped bookmark, and starts the real-time live folder watcher.
     public func changeFolder() {
         let panel = NSOpenPanel()
         panel.title = "Change Folder"
@@ -126,31 +133,35 @@ public final class WorkspaceManager {
         }
 
         if panel.runModal() == .OK, let selectedURL = panel.url {
-            var resolvedTarget = selectedURL
+            guard selectedURL.startAccessingSecurityScopedResource() else {
+                errorMessage = "macOS did not grant access to the selected folder."
+                return
+            }
 
-            if selectedURL.standardizedFileURL.lastPathComponent == "Documents" {
+            var resolvedTarget = selectedURL
+            // M10 fix: Only auto-create nested folder when the user selected the REAL ~/Documents directory
+            if selectedURL.standardizedFileURL == realUserDocumentsDirectoryURL.standardizedFileURL {
                 let nested = selectedURL.appendingPathComponent(Self.defaultFolderName, isDirectory: true)
-                let didStart = selectedURL.startAccessingSecurityScopedResource()
                 do {
                     try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
                     resolvedTarget = nested
                 } catch {
                     resolvedTarget = selectedURL
                 }
-                if didStart { selectedURL.stopAccessingSecurityScopedResource() }
             }
 
             do {
                 try saveSecurityBookmark(for: selectedURL)
-                activateFolder(resolvedTarget, securityScopeRoot: selectedURL)
+                parseCache.removeAll()
+                activateAlreadyScopedFolder(resolvedTarget, securityScopeRoot: selectedURL)
                 errorMessage = nil
             } catch {
+                selectedURL.stopAccessingSecurityScopedResource()
                 errorMessage = "Could not authorize folder: \(error.localizedDescription)"
             }
         }
     }
 
-    /// Reads ALL file types inside the active folder (excluding hidden system/index dotfiles).
     public func refreshDocuments() {
         guard let root = activeFolderURL else {
             documents = []
@@ -176,42 +187,77 @@ public final class WorkspaceManager {
         }
 
         var parsed: [DocumentItem] = []
+        var liveCacheKeys = Set<FileCacheKey>()
+
         for url in contents {
-            let resourceValues = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            let resourceValues = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey, .isPackageKey])
             let isDir = resourceValues?.isDirectory ?? false
             let isPackage = (resourceValues?.isPackage ?? false)
                 || ["pages", "rtfd", "key", "numbers"].contains(url.pathExtension.lowercased())
             if isDir && !isPackage { continue }
 
-            if let item = DocumentParser.parseDocument(at: url, workspaceRoot: root) {
+            let size = Int64(resourceValues?.fileSize ?? 0)
+            let modTime = (resourceValues?.contentModificationDate ?? .distantPast).timeIntervalSince1970
+            let cacheKey = FileCacheKey(path: url.standardizedFileURL.path, size: size, modifiedTime: modTime)
+            liveCacheKeys.insert(cacheKey)
+
+            if let cached = parseCache[cacheKey] {
+                parsed.append(cached)
+            } else if let item = DocumentParser.parseDocument(at: url, workspaceRoot: root) {
+                parseCache[cacheKey] = item
                 parsed.append(item)
             }
         }
+
+        // Prune deleted/modified cache entries
+        parseCache = parseCache.filter { liveCacheKeys.contains($0.key) }
 
         parsed.sort { $0.fileName.localizedCaseInsensitiveCompare($1.fileName) == .orderedAscending }
         documents = parsed
         statusMessage = "Live watching \(parsed.count) file(s) in \(root.lastPathComponent)."
         errorMessage = nil
+
+        // H5 fix: Auto-reload clean (unedited) open document buffers when files update on disk
+        DocumentBufferStore.shared.reloadCleanBuffers()
     }
 
+    /// HIGH-3 fix: Strict resolved-path containment check ensuring fileURL(for:) can never escape activeFolderURL.
     public func fileURL(for item: DocumentItem) -> URL? {
-        activeFolderURL?.appendingPathComponent(item.relativePath)
+        guard let root = activeFolderURL else { return nil }
+        let components = item.relativePath.split(separator: "/")
+        guard !components.contains("..") else { return nil }
+
+        let rootResolved = root.resolvingSymlinksInPath().standardizedFileURL
+        let candidate = rootResolved.appendingPathComponent(item.relativePath).resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = rootResolved.path.hasSuffix("/") ? rootResolved.path : (rootResolved.path + "/")
+        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
+        return candidate
     }
 
-    private func activateFolder(_ url: URL, securityScopeRoot: URL? = nil) {
-        if let previous = activeSecurityScopedURL {
+    private func activateAlreadyScopedFolder(_ url: URL, securityScopeRoot: URL) {
+        if let previous = activeSecurityScopedURL, previous != securityScopeRoot {
             previous.stopAccessingSecurityScopedResource()
         }
-        let scopeTarget = securityScopeRoot ?? url
-        _ = scopeTarget.startAccessingSecurityScopedResource()
-        activeSecurityScopedURL = scopeTarget
+        activeSecurityScopedURL = securityScopeRoot
+        finishFolderActivation(url)
+    }
+
+    private func activateUnscopedFolder(_ url: URL) {
+        if let previous = activeSecurityScopedURL {
+            previous.stopAccessingSecurityScopedResource()
+            activeSecurityScopedURL = nil
+        }
+        finishFolderActivation(url)
+    }
+
+    private func finishFolderActivation(_ url: URL) {
         activeFolderURL = url
         defaults.set(url.path, forKey: Keys.lastFolderDisplayPath)
 
         refreshDocuments()
-        PinStore.shared.reloadFromWorkspaceFolder()
+        // C1 fix: Pass folder URL directly so PinStore never calls back into WorkspaceManager.shared during init
+        PinStore.shared.reload(from: url)
 
-        // Start real-time FSEvents + kqueue live folder watcher so sidebar updates the second any file is added/changed
         folderWatcher.startWatching(url: url) { [weak self] in
             self?.refreshDocuments()
         }

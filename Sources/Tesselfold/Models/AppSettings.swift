@@ -134,12 +134,16 @@ public final class AppSettings {
             self.appearanceMode = .auto
         }
 
-        let storedLogin = defaults.bool(forKey: Keys.launchAtLogin)
-        let serviceEnabled = (SMAppService.mainApp.status == .enabled)
-        if defaults.object(forKey: Keys.launchAtLogin) != nil {
-            self.launchAtLogin = storedLogin
-        } else {
-            self.launchAtLogin = serviceEnabled
+        // M11 fix: Reconcile live macOS SMAppService status accurately at startup
+        let liveStatus = SMAppService.mainApp.status
+        self.launchAtLogin = (liveStatus == .enabled)
+        switch liveStatus {
+        case .enabled:
+            self.launchAtLoginStatusMessage = "Enabled in macOS Login Items."
+        case .requiresApproval:
+            self.launchAtLoginStatusMessage = "Pending user approval in macOS System Settings → General → Login Items."
+        default:
+            self.launchAtLoginStatusMessage = nil
         }
 
         if let data = defaults.data(forKey: Keys.shortcutMappings),
@@ -202,15 +206,22 @@ public final class AppSettings {
                 if SMAppService.mainApp.status != .enabled {
                     try SMAppService.mainApp.register()
                 }
-                launchAtLoginStatusMessage = "Enabled in macOS Login Items."
             } else {
                 if SMAppService.mainApp.status == .enabled {
                     try SMAppService.mainApp.unregister()
                 }
+            }
+            let actual = SMAppService.mainApp.status
+            switch actual {
+            case .enabled:
+                launchAtLoginStatusMessage = "Enabled in macOS Login Items."
+            case .requiresApproval:
+                launchAtLoginStatusMessage = "Pending approval in macOS System Settings → General → Login Items."
+            default:
                 launchAtLoginStatusMessage = "Disabled in macOS Login Items."
             }
         } catch {
-            launchAtLoginStatusMessage = "Preference saved locally. Full Login Item registration activates once installed in /Applications."
+            launchAtLoginStatusMessage = "Could not update macOS Login Items: \(error.localizedDescription)"
         }
     }
 }

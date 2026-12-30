@@ -10,12 +10,14 @@ public final class PinTextAttachment: NSTextAttachment {
         self.pinCode = pinCode
         super.init(data: nil, ofType: nil)
 
-        let charHeight = ceil(referenceFont.ascender - referenceFont.descender)
-        let squareSide = max(charHeight, max(adjacentCharWidth, 18.0))
-        let badgeSize = NSSize(width: squareSide, height: charHeight)
+        // Enforce >= 16 pt readable typography inside pin badges while aligning cleanly with adjacent text
+        let codeFont = NSFont.systemFont(ofSize: 16, weight: .bold)
+        let textSize = (pinCode as NSString).size(withAttributes: [.font: codeFont])
+        let charHeight = max(ceil(referenceFont.ascender - referenceFont.descender), ceil(textSize.height) + 4)
+        let badgeWidth = max(charHeight, max(adjacentCharWidth, ceil(textSize.width) + 10))
+        let badgeSize = NSSize(width: badgeWidth, height: charHeight)
 
-        self.image = Self.renderRedBorderBadge(code: pinCode, size: badgeSize, isDark: isDark)
-        // Align cleanly on the text baseline so it matches the adjacent character height
+        self.image = Self.renderRedBorderBadge(code: pinCode, font: codeFont, size: badgeSize, isDark: isDark)
         self.bounds = CGRect(x: 0, y: referenceFont.descender * 0.72, width: badgeSize.width, height: badgeSize.height)
     }
 
@@ -24,7 +26,7 @@ public final class PinTextAttachment: NSTextAttachment {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private static func renderRedBorderBadge(code: String, size: NSSize, isDark: Bool) -> NSImage {
+    private static func renderRedBorderBadge(code: String, font: NSFont, size: NSSize, isDark: Bool) -> NSImage {
         let image = NSImage(size: size)
         image.lockFocus()
         defer { image.unlockFocus() }
@@ -32,21 +34,16 @@ public final class PinTextAttachment: NSTextAttachment {
         let borderWidth: CGFloat = 2.5
         let rect = NSRect(origin: .zero, size: size).insetBy(dx: borderWidth / 2, dy: borderWidth / 2)
 
-        // Pure high-contrast interior matching active monochrome theme
         (isDark ? NSColor.black : NSColor.white).setFill()
         NSBezierPath(rect: rect).fill()
 
-        // Thick red border
         NSColor(calibratedRed: 0.90, green: 0.10, blue: 0.10, alpha: 1.0).setStroke()
         let borderPath = NSBezierPath(rect: rect)
         borderPath.lineWidth = borderWidth
         borderPath.stroke()
 
-        // Ascending alphanumeric code ("A1", "A2", ...) centered cleanly inside the red square/rectangle
-        let fontSize = max(9.0, min(size.height * 0.56, (size.width - 5.0) / CGFloat(max(1, code.count)) * 1.45))
-        let codeFont = NSFont.systemFont(ofSize: fontSize, weight: .bold)
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: codeFont,
+            .font: font,
             .foregroundColor: isDark ? NSColor.white : NSColor.black
         ]
         let attrStr = NSAttributedString(string: code, attributes: attrs)
@@ -81,6 +78,9 @@ public struct PinTextView: NSViewRepresentable {
     public var isDarkMode: Bool
     public var insertPinTriggerID: UUID?
     public var pendingJumpRequest: PinJumpRequest?
+    public var paneIndex: Int = 0
+    public var isTargetPaneForPin: Bool = true
+    public var onFocusPane: ((Int) -> Void)?
     public var onPinInserted: ((_ code: String, _ rawText: String, _ tokenOffset: Int) -> Void)?
     public var onJumpHandled: (() -> Void)?
 
@@ -88,16 +88,22 @@ public struct PinTextView: NSViewRepresentable {
         serializedText: Binding<String>,
         isEditable: Bool = true,
         isDarkMode: Bool,
+        paneIndex: Int = 0,
+        isTargetPaneForPin: Bool = true,
         insertPinTriggerID: UUID? = nil,
         pendingJumpRequest: PinJumpRequest? = nil,
+        onFocusPane: ((Int) -> Void)? = nil,
         onPinInserted: ((_ code: String, _ rawText: String, _ tokenOffset: Int) -> Void)? = nil,
         onJumpHandled: (() -> Void)? = nil
     ) {
         self._serializedText = serializedText
         self.isEditable = isEditable
         self.isDarkMode = isDarkMode
+        self.paneIndex = paneIndex
+        self.isTargetPaneForPin = isTargetPaneForPin
         self.insertPinTriggerID = insertPinTriggerID
         self.pendingJumpRequest = pendingJumpRequest
+        self.onFocusPane = onFocusPane
         self.onPinInserted = onPinInserted
         self.onJumpHandled = onJumpHandled
     }
@@ -151,6 +157,8 @@ public struct PinTextView: NSViewRepresentable {
             || context.coordinator.lastDarkMode != isDarkMode {
             let previousSelection = textView.selectedRange()
             context.coordinator.isApplyingExternalUpdate = true
+            // H9(c) fix: Clear stale undo actions tied to replaced textStorage before syncing external edits
+            textView.undoManager?.removeAllActions()
             let attributed = Self.deserializeToAttributedString(serializedText, isDark: isDarkMode)
             textView.textStorage?.setAttributedString(attributed)
             let safeLoc = min(previousSelection.location, textView.string.utf16.count)
@@ -160,8 +168,9 @@ public struct PinTextView: NSViewRepresentable {
             context.coordinator.isApplyingExternalUpdate = false
         }
 
-        // Handle "Pin" button trigger at current text cursor spot
-        if let triggerID = insertPinTriggerID,
+        // H10 fix: Only the active/target pane inserts a pin, and only once per trigger ID
+        if isTargetPaneForPin,
+           let triggerID = insertPinTriggerID,
            triggerID != context.coordinator.lastHandledInsertTriggerID {
             context.coordinator.lastHandledInsertTriggerID = triggerID
             context.coordinator.insertPinAtCurrentCursor(in: textView)
@@ -291,6 +300,16 @@ public struct PinTextView: NSViewRepresentable {
 
         public init(parent: PinTextView) {
             self.parent = parent
+        }
+
+        public func textDidBeginEditing(_ notification: Notification) {
+            parent.onFocusPane?(parent.paneIndex)
+        }
+
+        public func textViewDidChangeSelection(_ notification: Notification) {
+            if let tv = notification.object as? NSTextView, tv.window?.firstResponder === tv {
+                parent.onFocusPane?(parent.paneIndex)
+            }
         }
 
         public func textDidChange(_ notification: Notification) {

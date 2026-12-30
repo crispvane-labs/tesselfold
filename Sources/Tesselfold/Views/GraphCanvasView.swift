@@ -34,10 +34,16 @@ public struct GraphCanvasView: View {
 
     public let initialMode: GraphViewMode
     public let initialFocusDocumentID: String?
+    public let initialSelectedDocumentIDs: Set<String>
 
-    public init(initialMode: GraphViewMode = .global, initialFocusDocumentID: String? = nil) {
+    public init(
+        initialMode: GraphViewMode = .global,
+        initialFocusDocumentID: String? = nil,
+        initialSelectedDocumentIDs: Set<String> = []
+    ) {
         self.initialMode = initialMode
         self.initialFocusDocumentID = initialFocusDocumentID
+        self.initialSelectedDocumentIDs = initialSelectedDocumentIDs
     }
 
     public var body: some View {
@@ -64,22 +70,30 @@ public struct GraphCanvasView: View {
         .onAppear {
             engine.mode = initialMode
             engine.focusedDocumentID = initialFocusDocumentID ?? workspace.documents.first?.id
-            if selectedInterNoteDocIDs.isEmpty {
-                selectedInterNoteDocIDs = Set(workspace.documents.map(\.id))
+            // H1 fix: Only pre-populate Inter-Notes selection with explicitly passed sidebar selection (never silently select all documents)
+            if !initialSelectedDocumentIDs.isEmpty {
+                selectedInterNoteDocIDs = initialSelectedDocumentIDs
             }
             reloadGraphData()
         }
         .onChange(of: workspace.documents.count) { _, _ in
-            if selectedInterNoteDocIDs.isEmpty {
-                selectedInterNoteDocIDs = Set(workspace.documents.map(\.id))
-            }
+            let validIDs = Set(workspace.documents.map(\.id))
+            selectedInterNoteDocIDs = selectedInterNoteDocIDs.intersection(validIDs)
             reloadGraphData()
         }
         .onChange(of: engine.mode) { _, _ in
+            activeLCCSnapshot = nil
             reloadGraphData()
         }
         .onChange(of: engine.focusedDocumentID) { _, _ in
+            if engine.mode == .intraNoteLCC { activeLCCSnapshot = nil }
             if engine.mode == .local || engine.mode == .intraNoteLCC { reloadGraphData() }
+        }
+        .onChange(of: selectedInterNoteDocIDs) { _, _ in
+            if engine.mode == .interNotesLCC {
+                activeLCCSnapshot = nil
+                reloadGraphData()
+            }
         }
         .onChange(of: engine.filters) { _, _ in
             reloadGraphData()
@@ -297,16 +311,12 @@ public struct GraphCanvasView: View {
                                 let labelText = node.instanceCount >= 2
                                     ? "\(baseLabel) (\(node.instanceCount))"
                                     : baseLabel
-                                let labelColor: Color = {
-                                    if node.kind == .keyword {
-                                        return LCCMainClass.from(code: node.lccClassCode).categoryColor.opacity(opacity)
-                                    }
-                                    return palette.primaryText.opacity(opacity)
-                                }()
+                                // M14 & WCAG 2.2 AA fix: Always render label text in full high-contrast primaryText
+                                // while the filled node circle + [A]–[Z] badge carry the LCC category colour coding.
                                 let resolved = context.resolve(
                                     Text(labelText)
                                         .font(.system(size: fontSize, weight: node.instanceCount >= 2 ? .bold : .semibold))
-                                        .foregroundStyle(labelColor)
+                                        .foregroundStyle(palette.primaryText)
                                 )
                                 context.draw(
                                     resolved,
@@ -317,6 +327,9 @@ public struct GraphCanvasView: View {
                         }
                     }
                     .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Interactive \(engine.mode.rawValue) with \(engine.nodes.count) nodes and \(engine.edges.count) connections")
+                    .accessibilityHint("Drag background to pan, drag nodes to pin, or double-click a document node to open it.")
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let location):
@@ -674,10 +687,10 @@ public struct GraphCanvasView: View {
         let isInter: Bool
         if engine.mode == .interNotesLCC {
             isInter = true
-            let chosen = workspace.documents.filter { selectedInterNoteDocIDs.contains($0.id) }
-            targetDocs = chosen.count >= 2 ? chosen : workspace.documents
+            // H1 fix: Strictly send ONLY user-selected documents (never silently fall back to all workspace documents)
+            targetDocs = workspace.documents.filter { selectedInterNoteDocIDs.contains($0.id) }
             guard targetDocs.count >= 2 else {
-                lccStatusMessage = "Select or import at least 2 documents for Inter-Notes graphing, or switch to Intra-Note LCC (A–Z)."
+                lccStatusMessage = "Explicitly select at least 2 documents in the sidebar panel for Inter-Notes graphing, or switch to Intra-Note LCC (A–Z)."
                 return
             }
         } else {

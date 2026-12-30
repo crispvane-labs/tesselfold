@@ -22,13 +22,14 @@ public enum APIProviderKind: String, CaseIterable, Identifiable, Codable, Sendab
         }
     }
 
+    /// M8 fix: Updated to current non-retired December 2026 model defaults.
     public var defaultModel: String {
         switch self {
-        case .gemini: return "gemini-2.5-flash"
-        case .groq: return "llama-3.3-70b-versatile"
+        case .gemini: return "gemini-3.5-flash-lite"
+        case .groq: return "openai/gpt-oss-120b"
         case .openRouter: return "google/gemma-3-27b-it:free"
-        case .openAI: return "gpt-4o-mini"
-        case .anthropic: return "claude-3-5-haiku-latest"
+        case .openAI: return "gpt-6-luna"
+        case .anthropic: return "claude-haiku-5-5"
         case .custom: return "default"
         }
     }
@@ -77,6 +78,7 @@ public struct WaterfallResponse: Sendable {
 public enum WaterfallError: LocalizedError, Sendable {
     case consentNotGranted
     case noConfiguredKeys
+    case responseTooLarge
     case allKeysFailed([String])
 
     public var errorDescription: String? {
@@ -85,9 +87,24 @@ public enum WaterfallError: LocalizedError, Sendable {
             return "Explicit opt-in consent is required before sending document text to a third-party AI API."
         case .noConfiguredKeys:
             return "No API keys are configured yet. Add at least one API key in Settings → API Keys."
+        case .responseTooLarge:
+            return "AI provider response exceeded the 5 MiB safety limit."
         case .allKeysFailed(let log):
             return "All configured API keys in the top-down waterfall failed:\n" + log.joined(separator: "\n")
         }
+    }
+}
+
+/// H3 fix: Refuses all HTTP redirects so API keys and document text are never forwarded to another host.
+private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }
 
@@ -101,6 +118,8 @@ public final class APIKeyWaterfallManager {
         static let aiConsentGranted = "tesselfold.ai.explicitConsentGranted.v1"
     }
 
+    private static let maxResponseBytes = 5 * 1024 * 1024
+
     public var slots: [APIKeySlot] {
         didSet { persistMetadata() }
     }
@@ -109,13 +128,22 @@ public final class APIKeyWaterfallManager {
         didSet { defaults.set(hasGrantedThirdPartyAIConsent, forKey: Keys.aiConsentGranted) }
     }
 
-    /// In-memory cache mirrored to macOS Keychain (never written to UserDefaults or JSON files).
     private var secretCache: [UUID: String] = [:]
     private let defaults = UserDefaults.standard
+    private let redirectDelegate = NoRedirectSessionDelegate()
+    private let secureSession: URLSession
 
+    public private(set) var lastKeychainError: String?
     public private(set) var lastWaterfallStatus: String = "Top-down waterfall ready. Row #1 is tried first, automatically falling back to Row #2, #3, etc."
 
     private init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        self.secureSession = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
+
         self.hasGrantedThirdPartyAIConsent = defaults.bool(forKey: Keys.aiConsentGranted)
 
         if let data = defaults.data(forKey: Keys.slotsMetadata),
@@ -127,7 +155,12 @@ public final class APIKeyWaterfallManager {
         }
 
         for slot in self.slots {
-            secretCache[slot.id] = KeychainStore.readSecret(forAccount: slot.id.uuidString)
+            do {
+                secretCache[slot.id] = try KeychainStore.readSecret(forAccount: slot.id.uuidString)
+            } catch {
+                secretCache[slot.id] = ""
+                lastKeychainError = error.localizedDescription
+            }
         }
     }
 
@@ -136,11 +169,15 @@ public final class APIKeyWaterfallManager {
     }
 
     public func setSecret(_ newValue: String, for slotID: UUID) {
-        secretCache[slotID] = newValue
-        KeychainStore.saveSecret(newValue, forAccount: slotID.uuidString)
+        do {
+            try KeychainStore.saveSecret(newValue, forAccount: slotID.uuidString)
+            secretCache[slotID] = newValue
+            lastKeychainError = nil
+        } catch {
+            lastKeychainError = error.localizedDescription
+        }
     }
 
-    /// Triggered by clicking the "+" plus symbol button on the right of an API key textbox.
     public func addSlotBelow(after slotID: UUID?) {
         let newSlot = APIKeySlot(label: "", provider: .gemini)
         if let slotID, let idx = slots.firstIndex(where: { $0.id == slotID }) {
@@ -152,10 +189,14 @@ public final class APIKeyWaterfallManager {
     }
 
     public func removeSlot(id: UUID) {
-        KeychainStore.deleteSecret(forAccount: id.uuidString)
+        do {
+            try KeychainStore.deleteSecret(forAccount: id.uuidString)
+            lastKeychainError = nil
+        } catch {
+            lastKeychainError = error.localizedDescription
+        }
         secretCache.removeValue(forKey: id)
         if slots.count <= 1 {
-            // Keep one clean empty row ready
             let fresh = APIKeySlot(label: "", provider: .gemini)
             slots = [fresh]
             secretCache[fresh.id] = ""
@@ -178,7 +219,15 @@ public final class APIKeyWaterfallManager {
         slots.filter { !secret(for: $0.id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
     }
 
-    /// Executes a prompt strictly top-down through configured API keys, automatically falling back on errors/rate limits.
+    public var configuredProviderNamesSummary: String {
+        let names = slots.compactMap { slot -> String? in
+            let key = secret(for: slot.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            return key.isEmpty ? nil : "\(slot.effectiveLabel) (\(slot.provider.displayName))"
+        }
+        return names.isEmpty ? "None configured yet" : names.joined(separator: " → ")
+    }
+
+    /// Executes a prompt strictly top-down through configured API keys, re-checking consent before every provider.
     public func executePromptWithWaterfall(
         systemPrompt: String,
         userPrompt: String
@@ -201,6 +250,13 @@ public final class APIKeyWaterfallManager {
         var attemptsLog: [String] = []
 
         for (index, pair) in activeSlots.enumerated() {
+            // M5 fix: Re-verify consent and task cancellation before every fallback provider attempt
+            try Task.checkCancellation()
+            guard hasGrantedThirdPartyAIConsent else {
+                lastWaterfallStatus = WaterfallError.consentNotGranted.localizedDescription
+                throw WaterfallError.consentNotGranted
+            }
+
             let (slot, apiKey) = pair
             let rank = index + 1
             do {
@@ -218,8 +274,9 @@ public final class APIKeyWaterfallManager {
                     provider: slot.provider,
                     attemptsLog: attemptsLog
                 )
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
-                // Sanitized log using only user's natural-language label (never raw key)
                 attemptsLog.append("#\(rank) \(slot.effectiveLabel): fallback triggered (\(error.localizedDescription))")
             }
         }
@@ -228,7 +285,7 @@ public final class APIKeyWaterfallManager {
         throw WaterfallError.allKeysFailed(attemptsLog)
     }
 
-    // MARK: - Provider HTTP Clients
+    // MARK: - Validated Provider HTTP Clients
 
     private func callProvider(
         slot: APIKeySlot,
@@ -266,12 +323,9 @@ public final class APIKeyWaterfallManager {
         case .anthropic:
             return try await callAnthropic(model: slot.effectiveModel, apiKey: apiKey, systemPrompt: systemPrompt, userPrompt: userPrompt)
         case .custom:
-            let urlStr = slot.customEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard urlStr.hasPrefix("https://") else {
-                throw NSError(domain: "TesselfoldAPI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Custom endpoint must start with https://"])
-            }
+            let validatedURL = try validateCustomHTTPSURL(slot.customEndpointURL)
             return try await callOpenAICompatible(
-                endpoint: urlStr,
+                endpoint: validatedURL.absoluteString,
                 model: slot.effectiveModel,
                 apiKey: apiKey,
                 systemPrompt: systemPrompt,
@@ -280,30 +334,59 @@ public final class APIKeyWaterfallManager {
         }
     }
 
+    /// M9 fix: Strict HTTPS endpoint validation rejecting userinfo, fragments, and link-local/internal metadata hosts.
+    private func validateCustomHTTPSURL(_ raw: String) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.fragment == nil,
+              let url = components.url else {
+            throw NSError(domain: "TesselfoldAPI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid custom HTTPS endpoint URL."])
+        }
+
+        let blockedHosts = ["169.254.169.254", "metadata.google.internal", "localhost", "127.0.0.1", "::1"]
+        if blockedHosts.contains(host) || host.hasSuffix(".internal") || host.hasSuffix(".local") {
+            throw NSError(domain: "TesselfoldAPI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Custom endpoint host is not permitted."])
+        }
+        return url
+    }
+
+    /// M9 fix: Allow-list Gemini model names so path segments cannot be injected.
+    private func validateGeminiModelName(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._")
+        guard !trimmed.isEmpty,
+              trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              !trimmed.contains("..") else {
+            throw NSError(domain: "TesselfoldAPI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid Gemini model name."])
+        }
+        return trimmed
+    }
+
     private func callGemini(model: String, apiKey: String, systemPrompt: String, userPrompt: String) async throws -> String {
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+        let safeModel = try validateGeminiModelName(model)
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(safeModel):generateContent") else {
             throw URLError(.badURL)
         }
-        var request = URLRequest(url: url, timeoutInterval: 35)
+        var request = URLRequest(url: url, timeoutInterval: 90)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
         let payload: [String: Any] = [
             "system_instruction": ["parts": [["text": systemPrompt]]],
-            "contents": [["role": "user", "parts": [["text": userPrompt]]]],
-            "generationConfig": ["temperature": 0.2]
+            "contents": [["role": "user", "parts": [["text": userPrompt]]]]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try validateHTTP(response)
-
+        let data = try await executeBoundedRequest(request)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let candidates = json["candidates"] as? [[String: Any]],
               let content = candidates.first?["content"] as? [String: Any],
               let parts = content["parts"] as? [[String: Any]],
-              let text = parts.first?["text"] as? String else {
+              let text = parts.compactMap({ $0["text"] as? String }).first else {
             throw NSError(domain: "TesselfoldAPI", code: 500, userInfo: [NSLocalizedDescriptionKey: "Unexpected Gemini response format"])
         }
         return text
@@ -317,14 +400,13 @@ public final class APIKeyWaterfallManager {
         userPrompt: String
     ) async throws -> String {
         guard let url = URL(string: endpoint) else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, timeoutInterval: 35)
+        var request = URLRequest(url: url, timeoutInterval: 90)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
         let payload: [String: Any] = [
             "model": model,
-            "temperature": 0.2,
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userPrompt]
@@ -332,9 +414,7 @@ public final class APIKeyWaterfallManager {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try validateHTTP(response)
-
+        let data = try await executeBoundedRequest(request)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
@@ -346,7 +426,7 @@ public final class APIKeyWaterfallManager {
 
     private func callAnthropic(model: String, apiKey: String, systemPrompt: String, userPrompt: String) async throws -> String {
         guard let url = URL(string: "https://api.anthropic.com/v1/messages") else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, timeoutInterval: 35)
+        var request = URLRequest(url: url, timeoutInterval: 90)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -360,18 +440,18 @@ public final class APIKeyWaterfallManager {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try validateHTTP(response)
-
+        let data = try await executeBoundedRequest(request)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let content = json["content"] as? [[String: Any]],
-              let text = content.first?["text"] as? String else {
+              let textBlock = content.first(where: { ($0["type"] as? String) == "text" }),
+              let text = textBlock["text"] as? String else {
             throw NSError(domain: "TesselfoldAPI", code: 500, userInfo: [NSLocalizedDescriptionKey: "Unexpected Anthropic response format"])
         }
         return text
     }
 
-    private func validateHTTP(_ response: URLResponse) throws {
+    private func executeBoundedRequest(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await secureSession.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
@@ -382,6 +462,10 @@ public final class APIKeyWaterfallManager {
                 userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]
             )
         }
+        guard data.count <= Self.maxResponseBytes else {
+            throw WaterfallError.responseTooLarge
+        }
+        return data
     }
 
     private func persistMetadata() {

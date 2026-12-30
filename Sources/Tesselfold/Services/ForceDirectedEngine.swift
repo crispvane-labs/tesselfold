@@ -58,7 +58,8 @@ public final class ForceDirectedEngine {
             matchedDocs = BooleanSearchEngine.filter(documents, query: filters.searchQuery).map(\.document)
         }
 
-        let docsByID = Dictionary(uniqueKeysWithValues: matchedDocs.map { ($0.id, $0) })
+        // H9(b) fix: Use uniquingKeysWith so case-differing filenames on case-sensitive volumes never trap.
+        let docsByID = Dictionary(matchedDocs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let docsByTitleLower = Dictionary(
             matchedDocs.map { ($0.titleWithoutExtension.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
@@ -92,7 +93,9 @@ public final class ForceDirectedEngine {
         for doc in matchedDocs {
             for linkTarget in doc.wikiLinks {
                 let targetLower = linkTarget.lowercased()
-                if let resolvedDoc = docsByTitleLower[targetLower], resolvedDoc.id != doc.id {
+                if let resolvedDoc = docsByTitleLower[targetLower] {
+                    // Self-link check: do not create a ghost node or self-edge when a doc links to itself
+                    guard resolvedDoc.id != doc.id else { continue }
                     let edge = GraphEdge(sourceID: doc.id, targetID: resolvedDoc.id, strength: 0.78, kind: .wikiLink)
                     if seenEdges.insert(edge.id).inserted {
                         edgeList.append(edge)

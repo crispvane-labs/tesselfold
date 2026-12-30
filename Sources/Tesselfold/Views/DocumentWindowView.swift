@@ -16,6 +16,7 @@ public final class DocumentWindowSession: Identifiable {
     public let viewNumber: Int
     public var isSplit: Bool = false
     public var splitOrientation: SplitOrientation = .horizontal
+    public var activePaneIndex: Int = 0
     public var insertPinTriggerID: UUID?
     public var pendingJumpRequest: PinJumpRequest?
 
@@ -58,17 +59,17 @@ public struct DocumentWindowView: View {
             if session.isSplit {
                 if session.splitOrientation == .horizontal {
                     VSplitView {
-                        editorPane(paneTitle: "Pane 1 (Top)", palette: palette)
-                        editorPane(paneTitle: "Pane 2 (Bottom)", palette: palette)
+                        editorPane(paneTitle: "Pane 1 (Top)", paneIndex: 0, palette: palette)
+                        editorPane(paneTitle: "Pane 2 (Bottom)", paneIndex: 1, palette: palette)
                     }
                 } else {
                     HSplitView {
-                        editorPane(paneTitle: "Pane 1 (Left)", palette: palette)
-                        editorPane(paneTitle: "Pane 2 (Right)", palette: palette)
+                        editorPane(paneTitle: "Pane 1 (Left)", paneIndex: 0, palette: palette)
+                        editorPane(paneTitle: "Pane 2 (Right)", paneIndex: 1, palette: palette)
                     }
                 }
             } else {
-                editorPane(paneTitle: nil, palette: palette)
+                editorPane(paneTitle: nil, paneIndex: 0, palette: palette)
             }
 
             Rectangle()
@@ -164,8 +165,9 @@ public struct DocumentWindowView: View {
         .background(palette.windowBackground)
     }
 
-    private func editorPane(paneTitle: String?, palette: MonochromePalette) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func editorPane(paneTitle: String?, paneIndex: Int, palette: MonochromePalette) -> some View {
+        let isTargetPane = (!session.isSplit && paneIndex == 0) || (session.isSplit && session.activePaneIndex == paneIndex)
+        return VStack(alignment: .leading, spacing: 0) {
             if let paneTitle {
                 HStack {
                     Text(paneTitle)
@@ -223,9 +225,15 @@ public struct DocumentWindowView: View {
                             ),
                             isEditable: true,
                             isDarkMode: colorScheme == .dark,
+                            paneIndex: paneIndex,
+                            isTargetPaneForPin: isTargetPane,
                             insertPinTriggerID: session.insertPinTriggerID,
-                            pendingJumpRequest: session.pendingJumpRequest,
+                            pendingJumpRequest: paneIndex == 0 ? session.pendingJumpRequest : nil,
+                            onFocusPane: { idx in
+                                session.activePaneIndex = idx
+                            },
                             onPinInserted: { code, rawText, offset in
+                                session.insertPinTriggerID = nil
                                 _ = PinStore.shared.addPin(
                                     code: code,
                                     documentID: session.documentItem.id,
@@ -255,9 +263,15 @@ public struct DocumentWindowView: View {
                     ),
                     isEditable: true,
                     isDarkMode: colorScheme == .dark,
+                    paneIndex: paneIndex,
+                    isTargetPaneForPin: isTargetPane,
                     insertPinTriggerID: session.insertPinTriggerID,
-                    pendingJumpRequest: session.pendingJumpRequest,
+                    pendingJumpRequest: paneIndex == 0 ? session.pendingJumpRequest : nil,
+                    onFocusPane: { idx in
+                        session.activePaneIndex = idx
+                    },
                     onPinInserted: { code, rawText, offset in
+                        session.insertPinTriggerID = nil
                         _ = PinStore.shared.addPin(
                             code: code,
                             documentID: session.documentItem.id,

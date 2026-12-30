@@ -16,6 +16,7 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
     private var aboutWindow: NSWindow?
     private var globalGraphWindow: NSWindow?
     private var localGraphWindow: NSWindow?
+    private var lccGraphWindow: NSWindow?
     private var pinIndexWindow: NSWindow?
     private var helpWindows: [HelpTopic: NSWindow] = [:]
     private var documentWindows: [UUID: NSWindow] = [:]
@@ -204,15 +205,24 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    public func showLCCGraphWindow(mode: GraphViewMode = .intraNoteLCC, focusDocumentID: String? = nil) {
+    /// M13 fix: Dedicated LCC Graph window separate from Global Graph window.
+    public func showLCCGraphWindow(
+        mode: GraphViewMode = .intraNoteLCC,
+        focusDocumentID: String? = nil,
+        selectedDocumentIDs: Set<String> = []
+    ) {
         let resolvedFocus = focusDocumentID
             ?? activeDocumentSession()?.documentItem.id
             ?? WorkspaceManager.shared.documents.first?.id
 
-        if let existing = globalGraphWindow {
+        if let existing = lccGraphWindow {
             existing.title = "\(mode.rawValue) — Tesselfold"
             existing.contentViewController = NSHostingController(
-                rootView: GraphCanvasView(initialMode: mode, initialFocusDocumentID: resolvedFocus)
+                rootView: GraphCanvasView(
+                    initialMode: mode,
+                    initialFocusDocumentID: resolvedFocus,
+                    initialSelectedDocumentIDs: selectedDocumentIDs
+                )
             )
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -220,7 +230,7 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
         }
 
         let frame = frameStore.restoredFrame(
-            for: "graph.global",
+            for: "graph.lcc",
             defaultSize: NSSize(width: 1120, height: 720),
             fallbackScreen: NSApp.keyWindow?.screen ?? mainWindow?.screen
         )
@@ -228,10 +238,14 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
             title: "\(mode.rawValue) — Tesselfold",
             frame: frame,
             minSize: NSSize(width: 760, height: 520),
-            persistenceKey: "graph.global",
-            rootView: GraphCanvasView(initialMode: mode, initialFocusDocumentID: resolvedFocus)
+            persistenceKey: "graph.lcc",
+            rootView: GraphCanvasView(
+                initialMode: mode,
+                initialFocusDocumentID: resolvedFocus,
+                initialSelectedDocumentIDs: selectedDocumentIDs
+            )
         )
-        globalGraphWindow = window
+        lccGraphWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -274,15 +288,14 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
             return
         }
 
-        // Document is currently closed -> open it first, then jump to the exact spot
+        // MEDIUM-6 fix: Set pendingJumpRequest immediately without artificial delay; PinTextView consumes it on mount.
         if let doc = WorkspaceManager.shared.documents.first(where: { $0.id == pin.documentID }) {
             openNewWindowInstance(for: doc)
             if let newlyOpened = openDocumentSessions.first(where: { $0.documentItem.id == pin.documentID }) {
-                let request = PinJumpRequest(pinCode: pin.code, fallbackOffset: pin.characterOffset)
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(120))
-                    newlyOpened.pendingJumpRequest = request
-                }
+                newlyOpened.pendingJumpRequest = PinJumpRequest(
+                    pinCode: pin.code,
+                    fallbackOffset: pin.characterOffset
+                )
             }
         }
     }
@@ -408,7 +421,10 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
             let x = visible.minX + padding + CGFloat(col) * (cellWidth + padding)
             // macOS screen origin is bottom-left; tile top-down
             let y = visible.maxY - padding - CGFloat(row + 1) * cellHeight - CGFloat(row) * padding
-            let tileFrame = NSRect(x: x, y: y, width: max(360, cellWidth), height: max(280, cellHeight))
+            let tileWidth = max(360, cellWidth)
+            let tileHeight = max(280, cellHeight)
+            let tileFrame = NSRect(x: x, y: y, width: tileWidth, height: tileHeight)
+            window.minSize = NSSize(width: min(window.minSize.width, tileWidth), height: min(window.minSize.height, tileHeight))
             window.setFrame(tileFrame, display: true, animate: true)
             window.orderFront(nil)
             if let key = windowKeys[ObjectIdentifier(window)] {
@@ -490,6 +506,65 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
         guard let window = notification.object as? NSWindow,
               let key = windowKeys[ObjectIdentifier(window)] else { return }
         frameStore.saveFrame(for: window, key: key)
+    }
+
+    /// H4 fix: Prompts Save / Don't Save / Cancel before closing the last window of an unsaved document.
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        let objID = ObjectIdentifier(sender)
+        guard let sessionID = windowToSessionID[objID],
+              let session = openDocumentSessions.first(where: { $0.id == sessionID }) else {
+            return true
+        }
+
+        let remainingViewsForSameDoc = openDocumentSessions.filter {
+            $0.documentItem.id == session.documentItem.id && $0.id != session.id
+        }
+        if remainingViewsForSameDoc.isEmpty && session.buffer.isDirty {
+            let alert = NSAlert()
+            alert.messageText = "Save changes to \(session.documentItem.fileName)?"
+            alert.informativeText = "Your unsaved edits will be lost if you close without saving."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Don't Save")
+            alert.addButton(withTitle: "Cancel")
+            let response = alert.runModal()
+            if response == .alertFirstButtonReturn {
+                return session.buffer.save()
+            } else if response == .alertThirdButtonReturn {
+                return false
+            }
+        }
+        return true
+    }
+
+    public func confirmQuitWithUnsavedChanges() -> Bool {
+        let dirtyBuffers = openDocumentSessions
+            .map(\.buffer)
+            .filter(\.isDirty)
+        guard !dirtyBuffers.isEmpty else { return true }
+
+        let alert = NSAlert()
+        alert.messageText = "You have unsaved document changes."
+        alert.informativeText = "Save all modified documents before quitting Tesselfold?"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Save All & Quit")
+        alert.addButton(withTitle: "Quit Without Saving")
+        alert.addButton(withTitle: "Cancel")
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            var seen = Set<ObjectIdentifier>()
+            for buffer in dirtyBuffers where seen.insert(ObjectIdentifier(buffer)).inserted {
+                if !buffer.save() { return false }
+            }
+            return true
+        } else if response == .alertThirdButtonReturn {
+            return false
+        }
+        return true
+    }
+
+    public func saveActiveDocument() {
+        activeDocumentSession()?.buffer.save()
     }
 
     public func windowWillClose(_ notification: Notification) {

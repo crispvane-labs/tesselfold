@@ -108,6 +108,7 @@ public struct TesselfoldTextField: View {
                 .foregroundStyle(palette.primaryText)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
+                .accessibilityLabel(placeholder)
                 .onSubmit {
                     onSubmit?()
                 }
@@ -156,6 +157,7 @@ public struct TesselfoldSecureField: View {
                         .foregroundStyle(palette.primaryText)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
+                        .accessibilityLabel(placeholder)
                 } else {
                     SecureField("", text: $text)
                         .textFieldStyle(.plain)
@@ -163,6 +165,7 @@ public struct TesselfoldSecureField: View {
                         .foregroundStyle(palette.primaryText)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
+                        .accessibilityLabel(placeholder)
                 }
             }
 

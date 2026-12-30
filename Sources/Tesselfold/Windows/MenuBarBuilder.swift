@@ -11,6 +11,7 @@ public final class MenuBarBuilder: NSObject {
     private var launchAtLoginItem: NSMenuItem?
     private var openSettingsItem: NSMenuItem?
     private var changeFolderItem: NSMenuItem?
+    private var refreshFolderItem: NSMenuItem?
     private var newDocumentWindowViewItem: NSMenuItem?
     private var newDocumentWindowWinItem: NSMenuItem?
     private var toggleSplitItem: NSMenuItem?
@@ -56,6 +57,7 @@ public final class MenuBarBuilder: NSObject {
         // Apply user-assigned shortcuts (all unassigned by default)
         applyShortcut(settings.binding(for: .openSettings), to: openSettingsItem)
         applyShortcut(settings.binding(for: .changeSaveFolder), to: changeFolderItem)
+        applyShortcut(settings.binding(for: .importDocuments), to: refreshFolderItem)
         applyShortcut(settings.binding(for: .newDocumentWindow), to: newDocumentWindowViewItem)
         applyShortcut(settings.binding(for: .toggleSplitView), to: toggleSplitItem)
         applyShortcut(settings.binding(for: .arrangeAllWindows), to: arrangeAllItem)
@@ -193,7 +195,16 @@ public final class MenuBarBuilder: NSObject {
             keyEquivalent: ""
         )
         refreshItem.target = self
+        refreshFolderItem = refreshItem
         menu.addItem(refreshItem)
+
+        let saveItem = NSMenuItem(
+            title: "Save",
+            action: #selector(saveActiveDocument),
+            keyEquivalent: "s"
+        )
+        saveItem.target = self
+        menu.addItem(saveItem)
 
         menu.addItem(.separator())
 
@@ -478,6 +489,10 @@ public final class MenuBarBuilder: NSObject {
 
     @objc private func refreshWorkspace() {
         WorkspaceManager.shared.refreshDocuments()
+    }
+
+    @objc private func saveActiveDocument() {
+        WindowCoordinator.shared.saveActiveDocument()
     }
 
     @objc private func newDocumentWindow() {

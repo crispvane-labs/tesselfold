@@ -14,7 +14,7 @@ public struct AboutTesselfoldView: View {
                     .font(TesselfoldTypography.title)
                     .foregroundStyle(palette.primaryText)
 
-                Text("Version 0.1.0 (Feature 1 — Accessible Monochrome Shell & Settings)")
+                Text("Version 0.2.0 (Phase 3 Cross-AI Audited Release)")
                     .font(TesselfoldTypography.bodyBold)
                     .foregroundStyle(palette.secondaryText)
 

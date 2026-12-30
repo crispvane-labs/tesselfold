@@ -150,7 +150,7 @@ public struct SettingsView: View {
                     .font(TesselfoldTypography.headline)
                     .foregroundStyle(palette.primaryText)
 
-                Text("Tesselfold keeps all documents local by default. When you click Analyze & Graph Keywords (LCC A–Z) or Test Waterfall, selected document text is sent strictly to the third-party AI API endpoint you configure below using your own API keys (stored exclusively in macOS Keychain). You may revoke consent at any time.")
+                Text("Tesselfold keeps all documents local by default. When you click Analyze & Graph Keywords (LCC A–Z), excerpts from ONLY your explicitly selected document(s) are sent over HTTPS (with redirects disabled) to your configured AI provider(s) below in top-down waterfall order. If Priority #1 fails, the same text is forwarded to Priority #2, #3, etc. Clicking Test Waterfall Connection sends only a minimal 'Ping' check (no document text). Currently configured providers: \(waterfall.configuredProviderNamesSummary). API keys live exclusively in macOS Keychain. You may revoke consent at any time.")
                     .font(TesselfoldTypography.body)
                     .foregroundStyle(palette.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -196,6 +196,13 @@ public struct SettingsView: View {
                     Text("\(waterfall.configuredKeyCount) key(s) saved in macOS Keychain")
                         .font(TesselfoldTypography.body)
                         .foregroundStyle(palette.secondaryText)
+                }
+
+                if let kcError = waterfall.lastKeychainError {
+                    Text(kcError)
+                        .font(TesselfoldTypography.bodyBold)
+                        .foregroundStyle(palette.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Text(waterfallTestResult ?? waterfall.lastWaterfallStatus)
