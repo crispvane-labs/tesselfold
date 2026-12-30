@@ -1,0 +1,32 @@
+# Swift / Xcode build artifacts
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+build/
+
+# Untracked local app bundles & store release artifacts
+dist/
+*.app/
+*.dmg
+*.pkg
+*.ipa
+*.zip
+
+# Secrets, keys, signing & environment files
+.env
+.env.*
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.jks
+*.keystore
+
+# macOS OS clutter
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
