@@ -12,6 +12,12 @@ public final class MenuBarBuilder: NSObject {
     private var openSettingsItem: NSMenuItem?
     private var importDocumentsItem: NSMenuItem?
     private var changeSaveFolderItem: NSMenuItem?
+    private var newDocumentWindowViewItem: NSMenuItem?
+    private var newDocumentWindowWinItem: NSMenuItem?
+    private var toggleSplitItem: NSMenuItem?
+    private var arrangeAllItem: NSMenuItem?
+    private var switchWindowsSubmenu: NSMenu?
+    private var cycleSwitchItem: NSMenuItem?
 
     private override init() {
         super.init()
@@ -49,6 +55,40 @@ public final class MenuBarBuilder: NSObject {
         applyShortcut(settings.binding(for: .openSettings), to: openSettingsItem)
         applyShortcut(settings.binding(for: .importDocuments), to: importDocumentsItem)
         applyShortcut(settings.binding(for: .changeSaveFolder), to: changeSaveFolderItem)
+        applyShortcut(settings.binding(for: .newDocumentWindow), to: newDocumentWindowViewItem)
+        applyShortcut(settings.binding(for: .toggleSplitView), to: toggleSplitItem)
+        applyShortcut(settings.binding(for: .arrangeAllWindows), to: arrangeAllItem)
+        applyShortcut(settings.binding(for: .switchWindows), to: cycleSwitchItem)
+
+        // Sync Split / Remove Split label & Switch Windows dynamic list
+        let coordinator = WindowCoordinator.shared
+        let activeDoc = coordinator.activeDocumentSession()
+        toggleSplitItem?.title = (activeDoc?.isSplit == true) ? "Remove Split" : "Split"
+        toggleSplitItem?.isEnabled = (activeDoc != nil)
+
+        rebuildSwitchWindowsSubmenu(coordinator: coordinator, activeID: activeDoc?.id)
+    }
+
+    private func rebuildSwitchWindowsSubmenu(coordinator: WindowCoordinator, activeID: UUID?) {
+        guard let submenu = switchWindowsSubmenu else { return }
+        submenu.removeAllItems()
+        if coordinator.openDocumentSessions.isEmpty {
+            let emptyItem = NSMenuItem(title: "No Open Document Windows", action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            submenu.addItem(emptyItem)
+            return
+        }
+        for session in coordinator.openDocumentSessions {
+            let item = NSMenuItem(
+                title: session.windowTitle,
+                action: #selector(focusListedDocumentWindow(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = session.id.uuidString
+            item.state = (session.id == activeID) ? .on : .off
+            submenu.addItem(item)
+        }
     }
 
     private func applyShortcut(_ binding: KeyBinding?, to item: NSMenuItem?) {
@@ -280,6 +320,34 @@ public final class MenuBarBuilder: NSObject {
         let item = NSMenuItem()
         let menu = NSMenu(title: "View")
 
+        let newWindow = NSMenuItem(
+            title: "New Window",
+            action: #selector(newDocumentWindow),
+            keyEquivalent: ""
+        )
+        newWindow.target = self
+        newDocumentWindowViewItem = newWindow
+        menu.addItem(newWindow)
+
+        let split = NSMenuItem(
+            title: "Split",
+            action: #selector(toggleSplitView),
+            keyEquivalent: ""
+        )
+        split.target = self
+        toggleSplitItem = split
+        menu.addItem(split)
+
+        let orientation = NSMenuItem(
+            title: "Toggle Split Orientation",
+            action: #selector(toggleSplitOrientation),
+            keyEquivalent: ""
+        )
+        orientation.target = self
+        menu.addItem(orientation)
+
+        menu.addItem(.separator())
+
         let fullScreen = NSMenuItem(
             title: "Enter Full Screen",
             action: #selector(NSWindow.toggleFullScreen(_:)),
@@ -302,6 +370,41 @@ public final class MenuBarBuilder: NSObject {
         )
         showMain.target = self
         menu.addItem(showMain)
+
+        menu.addItem(.separator())
+
+        let newWindow = NSMenuItem(
+            title: "New Window",
+            action: #selector(newDocumentWindow),
+            keyEquivalent: ""
+        )
+        newWindow.target = self
+        newDocumentWindowWinItem = newWindow
+        menu.addItem(newWindow)
+
+        let arrangeAll = NSMenuItem(
+            title: "Arrange All",
+            action: #selector(arrangeAllWindows),
+            keyEquivalent: ""
+        )
+        arrangeAll.target = self
+        arrangeAllItem = arrangeAll
+        menu.addItem(arrangeAll)
+
+        let switchWindowsItem = NSMenuItem(title: "Switch Windows", action: nil, keyEquivalent: "")
+        let switchMenu = NSMenu(title: "Switch Windows")
+        switchWindowsSubmenu = switchMenu
+        switchWindowsItem.submenu = switchMenu
+        menu.addItem(switchWindowsItem)
+
+        let cycleSwitch = NSMenuItem(
+            title: "Next Document Window",
+            action: #selector(cycleSwitchWindow),
+            keyEquivalent: ""
+        )
+        cycleSwitch.target = self
+        cycleSwitchItem = cycleSwitch
+        menu.addItem(cycleSwitch)
 
         menu.addItem(.separator())
 
@@ -347,6 +450,32 @@ public final class MenuBarBuilder: NSObject {
 
     @objc private func refreshWorkspace() {
         WorkspaceManager.shared.refreshDocuments()
+    }
+
+    @objc private func newDocumentWindow() {
+        WindowCoordinator.shared.openNewWindowForActiveDocument()
+    }
+
+    @objc private func toggleSplitView() {
+        WindowCoordinator.shared.toggleSplitOnActiveDocument()
+    }
+
+    @objc private func toggleSplitOrientation() {
+        WindowCoordinator.shared.toggleSplitOrientationOnActiveDocument()
+    }
+
+    @objc private func arrangeAllWindows() {
+        WindowCoordinator.shared.arrangeAllDocumentWindows()
+    }
+
+    @objc private func cycleSwitchWindow() {
+        WindowCoordinator.shared.cycleSwitchDocumentWindow()
+    }
+
+    @objc private func focusListedDocumentWindow(_ sender: NSMenuItem) {
+        guard let uuidString = sender.representedObject as? String,
+              let id = UUID(uuidString: uuidString) else { return }
+        WindowCoordinator.shared.focusDocumentSession(id: id)
     }
 
     @objc private func openSettings() {

@@ -59,6 +59,12 @@ public struct MainWorkspaceView: View {
 
                 Spacer(minLength: 16)
 
+                if !coordinator.openDocumentSessions.isEmpty {
+                    TesselfoldButton("Arrange All (\(coordinator.openDocumentSessions.count))", systemImage: "square.grid.2x2") {
+                        coordinator.arrangeAllDocumentWindows()
+                    }
+                }
+
                 TesselfoldButton(
                     "Settings",
                     systemImage: "gearshape.fill",
@@ -294,6 +300,14 @@ public struct MainWorkspaceView: View {
                 Text("\(doc.wordCount) words · \(doc.formattedSize)")
                     .font(TesselfoldTypography.body)
                     .foregroundStyle(palette.secondaryText)
+
+                TesselfoldButton("Open", systemImage: "doc.text") {
+                    coordinator.openDocument(doc)
+                }
+
+                TesselfoldButton("New Window", systemImage: "macwindow.badge.plus") {
+                    coordinator.openNewWindowInstance(for: doc)
+                }
             }
 
             Text(result.snippet)

@@ -9,11 +9,14 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
 
     public private(set) var isSettingsVisible: Bool = false
     public var settingsFocusSection: SettingsSection = .general
+    public private(set) var openDocumentSessions: [DocumentWindowSession] = []
 
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var aboutWindow: NSWindow?
     private var helpWindows: [HelpTopic: NSWindow] = [:]
+    private var documentWindows: [UUID: NSWindow] = [:]
+    private var windowToSessionID: [ObjectIdentifier: UUID] = [:]
     private var windowKeys: [ObjectIdentifier: String] = [:]
 
     private let frameStore = WindowFrameStore.shared
@@ -71,7 +74,6 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
             return
         }
 
-        // First-open Settings window matches exact width & height of main app homepage window.
         let mainSize = mainWindow?.frame.size ?? WindowFrameStore.defaultMainWindowSize
         let frame = frameStore.restoredFrame(
             for: "settings",
@@ -142,6 +144,161 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    // MARK: - Feature 3: Multi-View Document Windows & Window Management
+
+    public func openDocument(_ item: DocumentItem) {
+        if let existing = openDocumentSessions.first(where: { $0.documentItem.id == item.id }) {
+            focusDocumentSession(id: existing.id)
+            return
+        }
+        openNewWindowInstance(for: item)
+    }
+
+    /// Creates a brand-new independent live window instance of Document A (View 1, View 2, View 3...).
+    public func openNewWindowInstance(for item: DocumentItem) {
+        guard let fileURL = WorkspaceManager.shared.fileURL(for: item) else { return }
+        let buffer = DocumentBufferStore.shared.buffer(for: item, fileURL: fileURL)
+
+        let existingNumbers = Set(
+            openDocumentSessions
+                .filter { $0.documentItem.id == item.id }
+                .map(\.viewNumber)
+        )
+        var nextViewNumber = 1
+        while existingNumbers.contains(nextViewNumber) {
+            nextViewNumber += 1
+        }
+
+        let session = DocumentWindowSession(
+            documentItem: item,
+            buffer: buffer,
+            viewNumber: nextViewNumber
+        )
+
+        let key = "doc.\(item.id).view\(nextViewNumber)"
+        var frame = frameStore.restoredFrame(
+            for: key,
+            defaultSize: NSSize(width: 960, height: 680),
+            fallbackScreen: NSApp.keyWindow?.screen ?? mainWindow?.screen
+        )
+
+        // Cascade slightly if first-open additional view so it doesn't hide View 1 completely
+        if !frameStore.hasSavedFrame(for: key), nextViewNumber > 1 {
+            let offset = CGFloat((nextViewNumber - 1) * 32)
+            frame.origin.x += offset
+            frame.origin.y -= offset
+        }
+
+        let window = makeWindow(
+            title: session.windowTitle,
+            frame: frame,
+            minSize: NSSize(width: 560, height: 420),
+            persistenceKey: key,
+            rootView: DocumentWindowView(session: session)
+        )
+        openDocumentSessions.append(session)
+        documentWindows[session.id] = window
+        windowToSessionID[ObjectIdentifier(window)] = session.id
+
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        MenuBarBuilder.shared.syncMenuStates()
+    }
+
+    public func activeDocumentSession() -> DocumentWindowSession? {
+        if let keyWin = NSApp.keyWindow,
+           let sessionID = windowToSessionID[ObjectIdentifier(keyWin)],
+           let session = openDocumentSessions.first(where: { $0.id == sessionID }) {
+            return session
+        }
+        return openDocumentSessions.last
+    }
+
+    public func openNewWindowForActiveDocument() {
+        if let active = activeDocumentSession() {
+            openNewWindowInstance(for: active.documentItem)
+        } else if let firstDoc = WorkspaceManager.shared.documents.first {
+            openNewWindowInstance(for: firstDoc)
+        }
+    }
+
+    public func toggleSplitOnActiveDocument() {
+        guard let active = activeDocumentSession() else { return }
+        active.isSplit.toggle()
+        MenuBarBuilder.shared.syncMenuStates()
+    }
+
+    public func toggleSplitOrientationOnActiveDocument() {
+        guard let active = activeDocumentSession(), active.isSplit else { return }
+        active.splitOrientation = (active.splitOrientation == .horizontal) ? .vertical : .horizontal
+    }
+
+    /// Tiles all open document windows neatly across the active display (Microsoft Word Arrange All).
+    public func arrangeAllDocumentWindows() {
+        let windows = openDocumentSessions.compactMap { documentWindows[$0.id] }
+        guard !windows.isEmpty else { return }
+
+        let targetScreen = NSApp.keyWindow?.screen ?? mainWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        guard let visible = targetScreen?.visibleFrame else { return }
+
+        let count = windows.count
+        let columns: Int
+        let rows: Int
+        if count == 1 {
+            columns = 1; rows = 1
+        } else if count == 2 {
+            columns = 2; rows = 1
+        } else if count <= 4 {
+            columns = 2; rows = 2
+        } else {
+            columns = Int(ceil(sqrt(Double(count))))
+            rows = Int(ceil(Double(count) / Double(columns)))
+        }
+
+        let padding: CGFloat = 8
+        let cellWidth = floor((visible.width - padding * CGFloat(columns + 1)) / CGFloat(columns))
+        let cellHeight = floor((visible.height - padding * CGFloat(rows + 1)) / CGFloat(rows))
+
+        for (index, window) in windows.enumerated() {
+            let col = index % columns
+            let row = index / columns
+            let x = visible.minX + padding + CGFloat(col) * (cellWidth + padding)
+            // macOS screen origin is bottom-left; tile top-down
+            let y = visible.maxY - padding - CGFloat(row + 1) * cellHeight - CGFloat(row) * padding
+            let tileFrame = NSRect(x: x, y: y, width: max(360, cellWidth), height: max(280, cellHeight))
+            window.setFrame(tileFrame, display: true, animate: true)
+            window.orderFront(nil)
+            if let key = windowKeys[ObjectIdentifier(window)] {
+                frameStore.saveFrame(for: window, key: key)
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    public func focusDocumentSession(id: UUID) {
+        guard let window = documentWindows[id] else { return }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        MenuBarBuilder.shared.syncMenuStates()
+    }
+
+    public func cycleSwitchDocumentWindow() {
+        guard openDocumentSessions.count > 1 else {
+            if let only = openDocumentSessions.first { focusDocumentSession(id: only.id) }
+            return
+        }
+        if let active = activeDocumentSession(),
+           let idx = openDocumentSessions.firstIndex(where: { $0.id == active.id }) {
+            let nextIdx = (idx + 1) % openDocumentSessions.count
+            focusDocumentSession(id: openDocumentSessions[nextIdx].id)
+        } else if let first = openDocumentSessions.first {
+            focusDocumentSession(id: first.id)
+        }
+    }
+
     public func saveAllWindowFrames() {
         for window in NSApp.windows {
             if let key = windowKeys[ObjectIdentifier(window)] {
@@ -176,6 +333,10 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
 
     // MARK: - NSWindowDelegate
 
+    public func windowDidBecomeKey(_ notification: Notification) {
+        MenuBarBuilder.shared.syncMenuStates()
+    }
+
     public func windowDidMove(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let key = windowKeys[ObjectIdentifier(window)] else { return }
@@ -190,11 +351,18 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
 
     public func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
-        if let key = windowKeys[ObjectIdentifier(window)] {
+        let objID = ObjectIdentifier(window)
+        if let key = windowKeys[objID] {
             frameStore.saveFrame(for: window, key: key)
         }
         if window === settingsWindow {
             isSettingsVisible = false
+        }
+        if let sessionID = windowToSessionID.removeValue(forKey: objID) {
+            documentWindows.removeValue(forKey: sessionID)
+            openDocumentSessions.removeAll { $0.id == sessionID }
+            windowKeys.removeValue(forKey: objID)
+            MenuBarBuilder.shared.syncMenuStates()
         }
     }
 }
