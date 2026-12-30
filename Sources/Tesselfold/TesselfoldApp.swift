@@ -30,6 +30,10 @@ final class TesselfoldAppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        WorkspaceManager.shared.refreshDocuments()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         WindowCoordinator.shared.saveAllWindowFrames()
     }
