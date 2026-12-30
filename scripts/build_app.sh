@@ -23,6 +23,9 @@ cp "${BIN_PATH}" "${MACOS_DIR}/Tesselfold"
 chmod +x "${MACOS_DIR}/Tesselfold"
 cp "${ROOT_DIR}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
 cp "${ROOT_DIR}/Resources/PrivacyInfo.xcprivacy" "${RESOURCES_DIR}/PrivacyInfo.xcprivacy"
+if [ -f "${ROOT_DIR}/Resources/AppIcon.icns" ]; then
+    cp "${ROOT_DIR}/Resources/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+fi
 
 echo "Ad-hoc signing with App Sandbox entitlements for local macOS verification..."
 codesign --force --sign - --entitlements "${ROOT_DIR}/Resources/Tesselfold.entitlements" "${APP_BUNDLE}"
