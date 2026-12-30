@@ -10,8 +10,7 @@ public final class MenuBarBuilder: NSObject {
     private var autoModeItem: NSMenuItem?
     private var launchAtLoginItem: NSMenuItem?
     private var openSettingsItem: NSMenuItem?
-    private var importDocumentsItem: NSMenuItem?
-    private var changeSaveFolderItem: NSMenuItem?
+    private var changeFolderItem: NSMenuItem?
     private var newDocumentWindowViewItem: NSMenuItem?
     private var newDocumentWindowWinItem: NSMenuItem?
     private var toggleSplitItem: NSMenuItem?
@@ -56,8 +55,7 @@ public final class MenuBarBuilder: NSObject {
 
         // Apply user-assigned shortcuts (all unassigned by default)
         applyShortcut(settings.binding(for: .openSettings), to: openSettingsItem)
-        applyShortcut(settings.binding(for: .importDocuments), to: importDocumentsItem)
-        applyShortcut(settings.binding(for: .changeSaveFolder), to: changeSaveFolderItem)
+        applyShortcut(settings.binding(for: .changeSaveFolder), to: changeFolderItem)
         applyShortcut(settings.binding(for: .newDocumentWindow), to: newDocumentWindowViewItem)
         applyShortcut(settings.binding(for: .toggleSplitView), to: toggleSplitItem)
         applyShortcut(settings.binding(for: .arrangeAllWindows), to: arrangeAllItem)
@@ -180,26 +178,17 @@ public final class MenuBarBuilder: NSObject {
         let item = NSMenuItem()
         let menu = NSMenu(title: "File")
 
-        let importItem = NSMenuItem(
-            title: "Import Documents…",
-            action: #selector(importDocuments),
+        let folderItem = NSMenuItem(
+            title: "Change Folder…",
+            action: #selector(changeFolder),
             keyEquivalent: ""
         )
-        importItem.target = self
-        importDocumentsItem = importItem
-        menu.addItem(importItem)
-
-        let changeFolderItem = NSMenuItem(
-            title: "Change Save Document Folder…",
-            action: #selector(changeSaveFolder),
-            keyEquivalent: ""
-        )
-        changeFolderItem.target = self
-        changeSaveFolderItem = changeFolderItem
-        menu.addItem(changeFolderItem)
+        folderItem.target = self
+        changeFolderItem = folderItem
+        menu.addItem(folderItem)
 
         let refreshItem = NSMenuItem(
-            title: "Refresh Workspace",
+            title: "Refresh Folder",
             action: #selector(refreshWorkspace),
             keyEquivalent: ""
         )
@@ -475,12 +464,8 @@ public final class MenuBarBuilder: NSObject {
         WindowCoordinator.shared.showMainWindow()
     }
 
-    @objc private func importDocuments() {
-        WorkspaceManager.shared.presentImportDocumentsPanel()
-    }
-
-    @objc private func changeSaveFolder() {
-        WorkspaceManager.shared.changeSaveDocumentFolder()
+    @objc private func changeFolder() {
+        WorkspaceManager.shared.changeFolder()
     }
 
     @objc private func refreshWorkspace() {

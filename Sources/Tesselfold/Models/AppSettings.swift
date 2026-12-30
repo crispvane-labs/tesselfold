@@ -44,8 +44,8 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Codable, Sendabl
     public var displayTitle: String {
         switch self {
         case .openSettings: return "Open Settings"
-        case .importDocuments: return "Import Documents"
-        case .changeSaveFolder: return "Change Save Document Folder"
+        case .importDocuments: return "Refresh Folder"
+        case .changeSaveFolder: return "Change Folder"
         case .newDocumentWindow: return "New Window (Multi-View)"
         case .toggleSplitView: return "Split / Remove Split"
         case .arrangeAllWindows: return "Arrange All Windows"
