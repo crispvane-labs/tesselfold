@@ -3,6 +3,7 @@ import SwiftUI
 
 public enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     case general = "General"
+    case apiKeys = "API Keys"
     case shortcuts = "Shortcut Mapping"
 
     public var id: String { rawValue }
@@ -13,9 +14,12 @@ public struct SettingsView: View {
 
     private let settings = AppSettings.shared
     private let coordinator = WindowCoordinator.shared
+    private let waterfall = APIKeyWaterfallManager.shared
 
     @State private var recordingAction: ShortcutAction?
     @State private var keyMonitor: Any?
+    @State private var isTestingWaterfall = false
+    @State private var waterfallTestResult: String?
 
     public init() {}
 
@@ -50,9 +54,12 @@ public struct SettingsView: View {
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 24) {
-                    if coordinator.settingsFocusSection == .general {
+                    switch coordinator.settingsFocusSection {
+                    case .general:
                         generalSettingsSection(palette: palette)
-                    } else {
+                    case .apiKeys:
+                        apiKeysWaterfallSection(palette: palette)
+                    case .shortcuts:
                         shortcutMappingSection(palette: palette)
                     }
                 }
@@ -65,9 +72,10 @@ public struct SettingsView: View {
         }
     }
 
+    // MARK: - General Settings
+
     private func generalSettingsSection(palette: MonochromePalette) -> some View {
         VStack(alignment: .leading, spacing: 22) {
-            // Appearance Mode (Light / Dark / Auto)
             VStack(alignment: .leading, spacing: 12) {
                 Text("Switch Light/Dark modes")
                     .font(TesselfoldTypography.headline)
@@ -91,12 +99,8 @@ public struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(palette.border, lineWidth: 1.5)
-            )
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1.5))
 
-            // Launch App at Login (Synchronized with Settings Menu Bar)
             VStack(alignment: .leading, spacing: 12) {
                 Text("Launch App at Login")
                     .font(TesselfoldTypography.headline)
@@ -107,13 +111,11 @@ public struct SettingsView: View {
                     .foregroundStyle(palette.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 12) {
-                    TesselfoldButton(
-                        settings.launchAtLogin ? "Launch App at Login: On" : "Launch App at Login: Off",
-                        isSelected: settings.launchAtLogin
-                    ) {
-                        settings.toggleLaunchAtLogin()
-                    }
+                TesselfoldButton(
+                    settings.launchAtLogin ? "Launch App at Login: On" : "Launch App at Login: Off",
+                    isSelected: settings.launchAtLogin
+                ) {
+                    settings.toggleLaunchAtLogin()
                 }
 
                 if let status = settings.launchAtLoginStatusMessage {
@@ -125,34 +127,208 @@ public struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(palette.border, lineWidth: 1.5)
-            )
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1.5))
 
-            // Shortcut Mapping Entry Point
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Shortcut Mapping")
-                    .font(TesselfoldTypography.headline)
-                    .foregroundStyle(palette.primaryText)
-
-                Text("All keyboard shortcuts are unassigned by default so they never conflict with your macOS workflow. Click below to assign custom shortcuts manually.")
-                    .font(TesselfoldTypography.body)
-                    .foregroundStyle(palette.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-
+            HStack(spacing: 12) {
+                TesselfoldButton("Configure API Keys Waterfall", systemImage: "key.fill") {
+                    coordinator.settingsFocusSection = .apiKeys
+                }
                 TesselfoldButton("Open Shortcut Mapping", systemImage: "keyboard") {
                     coordinator.settingsFocusSection = .shortcuts
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(palette.border, lineWidth: 1.5)
-            )
         }
     }
+
+    // MARK: - Feature 5: Top-Down API Key Priority Waterfall (Keychain + Explicit Consent)
+
+    private func apiKeysWaterfallSection(palette: MonochromePalette) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            // Explicit Opt-In AI Consent Gate (Apple 5.1.2(i) & AU Privacy Act APP 1.7–1.9)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Third-Party AI Data Consent (Required Before AI Analysis)")
+                    .font(TesselfoldTypography.headline)
+                    .foregroundStyle(palette.primaryText)
+
+                Text("Tesselfold keeps all documents local by default. When you click Analyze & Graph Keywords (LCC A–Z) or Test Waterfall, selected document text is sent strictly to the third-party AI API endpoint you configure below using your own API keys (stored exclusively in macOS Keychain). You may revoke consent at any time.")
+                    .font(TesselfoldTypography.body)
+                    .foregroundStyle(palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                TesselfoldButton(
+                    waterfall.hasGrantedThirdPartyAIConsent
+                        ? "AI Data Sharing Consent: Granted"
+                        : "Grant Explicit Consent for AI Analysis",
+                    isSelected: waterfall.hasGrantedThirdPartyAIConsent
+                ) {
+                    waterfall.hasGrantedThirdPartyAIConsent.toggle()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1.5))
+
+            // Top-Down Priority Waterfall Rows
+            VStack(alignment: .leading, spacing: 14) {
+                Text("API Key Priority Waterfall (Top-Down Fallback)")
+                    .font(TesselfoldTypography.headline)
+                    .foregroundStyle(palette.primaryText)
+
+                Text("Enter a natural-language label on the left and your API key on the right. Click the + button on the right of any API key textbox to add another API key row below. Tesselfold tries Priority #1 first and automatically falls back down to #2, #3, etc. if a key hits quota limits or errors.")
+                    .font(TesselfoldTypography.body)
+                    .foregroundStyle(palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ForEach(Array(waterfall.slots.enumerated()), id: \.element.id) { index, slot in
+                    apiKeyRow(index: index, slot: slot, palette: palette)
+                }
+
+                HStack(spacing: 12) {
+                    TesselfoldButton(
+                        isTestingWaterfall ? "Testing Waterfall…" : "Test Waterfall Connection",
+                        systemImage: "bolt.horizontal.circle",
+                        isSelected: isTestingWaterfall
+                    ) {
+                        runWaterfallTest()
+                    }
+                    .disabled(isTestingWaterfall)
+
+                    Text("\(waterfall.configuredKeyCount) key(s) saved in macOS Keychain")
+                        .font(TesselfoldTypography.body)
+                        .foregroundStyle(palette.secondaryText)
+                }
+
+                Text(waterfallTestResult ?? waterfall.lastWaterfallStatus)
+                    .font(TesselfoldTypography.body)
+                    .foregroundStyle(palette.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1.5))
+        }
+    }
+
+    private func apiKeyRow(index: Int, slot: APIKeySlot, palette: MonochromePalette) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("#\(index + 1)")
+                    .font(TesselfoldTypography.bodyBold)
+                    .foregroundStyle(palette.primaryText)
+                    .frame(width: 34, alignment: .leading)
+
+                // Left textbox: Natural-language API key label
+                TesselfoldTextField(
+                    "API key label (e.g., Gemini Free Primary)",
+                    text: Binding(
+                        get: { waterfall.slots[safe: index]?.label ?? "" },
+                        set: { newValue in
+                            if waterfall.slots.indices.contains(index) {
+                                waterfall.slots[index].label = newValue
+                            }
+                        }
+                    )
+                )
+                .frame(minWidth: 200, maxWidth: 260)
+
+                // Right of label: API Key textbox (Keychain-backed)
+                TesselfoldSecureField(
+                    "Paste API key (stored in macOS Keychain)",
+                    text: Binding(
+                        get: { waterfall.secret(for: slot.id) },
+                        set: { waterfall.setSecret($0, for: slot.id) }
+                    )
+                )
+
+                // Plus symbol button (+) directly on the right of the API key textbox
+                TesselfoldButton("+", systemImage: nil) {
+                    waterfall.addSlotBelow(after: slot.id)
+                }
+                .accessibilityLabel("Add another API key textbox below")
+            }
+
+            // Secondary row: Provider, optional Model override, Up/Down priority, Remove
+            HStack(alignment: .center, spacing: 10) {
+                Picker("Provider", selection: Binding(
+                    get: { waterfall.slots[safe: index]?.provider ?? .gemini },
+                    set: { newProvider in
+                        if waterfall.slots.indices.contains(index) {
+                            waterfall.slots[index].provider = newProvider
+                        }
+                    }
+                )) {
+                    ForEach(APIProviderKind.allCases) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .font(TesselfoldTypography.body)
+                .frame(maxWidth: 260)
+
+                TesselfoldTextField(
+                    "Model (default: \(slot.provider.defaultModel))",
+                    text: Binding(
+                        get: { waterfall.slots[safe: index]?.customModelName ?? "" },
+                        set: { newValue in
+                            if waterfall.slots.indices.contains(index) {
+                                waterfall.slots[index].customModelName = newValue
+                            }
+                        }
+                    )
+                )
+
+                TesselfoldButton("↑") {
+                    waterfall.moveSlotUp(id: slot.id)
+                }
+                .disabled(index == 0)
+                .accessibilityLabel("Move priority up")
+
+                TesselfoldButton("↓") {
+                    waterfall.moveSlotDown(id: slot.id)
+                }
+                .disabled(index >= waterfall.slots.count - 1)
+                .accessibilityLabel("Move priority down")
+
+                TesselfoldButton("Remove") {
+                    waterfall.removeSlot(id: slot.id)
+                }
+            }
+
+            if slot.provider == .custom {
+                TesselfoldTextField(
+                    "Custom HTTPS OpenAI-compatible endpoint (https://…/chat/completions)",
+                    text: Binding(
+                        get: { waterfall.slots[safe: index]?.customEndpointURL ?? "" },
+                        set: { newValue in
+                            if waterfall.slots.indices.contains(index) {
+                                waterfall.slots[index].customEndpointURL = newValue
+                            }
+                        }
+                    )
+                )
+            }
+        }
+        .padding(14)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+    }
+
+    private func runWaterfallTest() {
+        isTestingWaterfall = true
+        waterfallTestResult = "Running top-down API key waterfall connectivity check…"
+        Task { @MainActor in
+            defer { isTestingWaterfall = false }
+            do {
+                let response = try await waterfall.executePromptWithWaterfall(
+                    systemPrompt: "Respond with exactly the word OK.",
+                    userPrompt: "Ping"
+                )
+                waterfallTestResult = "Connected via \(response.usedLabel) (\(response.provider.displayName)). Attempts:\n" + response.attemptsLog.joined(separator: "\n")
+            } catch {
+                waterfallTestResult = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Shortcut Mapping
 
     private func shortcutMappingSection(palette: MonochromePalette) -> some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -231,7 +407,6 @@ public struct SettingsView: View {
         stopRecording()
         recordingAction = action
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Escape cancels recording
             if event.keyCode == 53 {
                 stopRecording()
                 return nil
@@ -256,5 +431,11 @@ public struct SettingsView: View {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }

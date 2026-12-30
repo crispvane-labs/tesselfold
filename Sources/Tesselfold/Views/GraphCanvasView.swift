@@ -105,6 +105,10 @@ public struct GraphCanvasView: View {
                     engine.reheat()
                 }
 
+                TesselfoldButton("API Keys", systemImage: "key.fill") {
+                    coordinator.showSettingsWindow(focusSection: .apiKeys)
+                }
+
                 TesselfoldButton(
                     showControlsPanel ? "Hide Controls" : "Show Controls",
                     systemImage: "slider.horizontal.3",

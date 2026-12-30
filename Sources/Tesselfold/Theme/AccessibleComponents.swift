@@ -123,6 +123,72 @@ public struct TesselfoldTextField: View {
     }
 }
 
+/// High-contrast monochrome secure textbox with inverse placeholder text and show/hide toggle.
+public struct TesselfoldSecureField: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    public let placeholder: String
+    @Binding public var text: String
+    @State private var isRevealed: Bool = false
+
+    public init(_ placeholder: String, text: Binding<String>) {
+        self.placeholder = placeholder
+        self._text = text
+    }
+
+    public var body: some View {
+        let palette = MonochromePalette(colorScheme: colorScheme)
+
+        HStack(spacing: 6) {
+            ZStack(alignment: .leading) {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .font(TesselfoldTypography.body)
+                        .foregroundStyle(palette.placeholderText)
+                        .allowsHitTesting(false)
+                        .padding(.horizontal, 12)
+                }
+
+                if isRevealed {
+                    TextField("", text: $text)
+                        .textFieldStyle(.plain)
+                        .font(TesselfoldTypography.body)
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                } else {
+                    SecureField("", text: $text)
+                        .textFieldStyle(.plain)
+                        .font(TesselfoldTypography.body)
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                }
+            }
+
+            Button {
+                isRevealed.toggle()
+            } label: {
+                Image(systemName: isRevealed ? "eye.slash" : "eye")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isRevealed ? "Hide API key" : "Show API key")
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(palette.windowBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(palette.border, lineWidth: 1.5)
+        )
+    }
+}
+
 /// Alternating black (#000000) and white (#FFFFFF) dotted-line border for drop zones and outlined frames.
 public struct AlternatingDottedBorder: View {
     public let cornerRadius: CGFloat
